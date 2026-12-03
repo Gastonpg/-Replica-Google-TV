@@ -1189,3 +1189,5 @@ public class MainActivity extends Activity {
         keyIo.shutdownNow();
     }
 }
+
+// PG Control keyboard-only build verification.
