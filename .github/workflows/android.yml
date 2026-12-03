@@ -1,4 +1,4 @@
-name: Build Réplica Google TV
+name: Build PG Control only
 on:
   push:
     branches: [ "main", "prueba-diseno-gemini", "funcionalidad-tvlauncher-pg", "leanback-multitarea-pg", "pg-control-agent", "pg-control-2.0-development", "pg-control-remote-keyboard" ]
@@ -33,14 +33,12 @@ jobs:
         with:
           gradle-version: "8.9"
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle :pgcontrol:assembleDebug --no-daemon
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Replica-Google-TV-PG-Control
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            pgcontrol/build/outputs/apk/debug/pgcontrol-debug.apk
+          path: pgcontrol/build/outputs/apk/debug/pgcontrol-debug.apk
           if-no-files-found: error
 
 # Rebuild after PG logo resource was added.
