@@ -197,6 +197,15 @@ public final class AdbBridge {
             Math.max(0, x2) + " " + Math.max(0, y2) + " " + Math.max(1, duration));
     }
 
+
+    /** Type text into the currently focused TV input field without disturbing the uinput mouse stream. */
+    public synchronized void inputText(String host, int port, String value) throws Exception {
+        if (value == null || value.isEmpty()) return;
+        String encoded = value.replace(" ", "%s");
+        String quoted = "'" + encoded.replace("'", "'\\''") + "'";
+        shell(host, port, "su 0 input text " + quoted);
+    }
+
     public synchronized void key(String host, int port, int keyCode) throws Exception {
         shell(host, port, "su 0 input keyevent " + keyCode);
     }
