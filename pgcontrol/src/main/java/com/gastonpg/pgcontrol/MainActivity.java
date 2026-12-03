@@ -23,6 +23,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.Socket;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -143,6 +144,10 @@ public class MainActivity extends Activity {
         connection.addView(manualConnect);
         manualConnect.setOnClickListener(v -> connect());
 
+        Button recoverLauncher = button("Reactivar conexión del TV Box", PANEL2);
+        connection.addView(recoverLauncher);
+        recoverLauncher.setOnClickListener(v -> reactivateLauncher(recoverLauncher));
+
         status = text("Conectá el celular y el TV Box a la misma red Wi-Fi.", 12, false, MUTED);
         status.setPadding(0, dp(10), 0, 0);
         connection.addView(status);
@@ -248,6 +253,51 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (status != null) status.setText("No se pudo leer el token por ADB: " + shortError(e));
+                });
+            }
+        });
+    }
+
+    private void reactivateLauncher(Button button) {
+        final String host = hostFromAddress();
+        final int adb = readAdbPort();
+        final String base = address.getText().toString().trim().replaceAll("/+$", "");
+        if (host == null || adb < 1 || base.isEmpty()) {
+            status.setText("Revisá la dirección del TV Box y el puerto ADB.");
+            return;
+        }
+        button.setEnabled(false);
+        status.setText("Reactivando el Launcher del TV Box por ADB…");
+        io.execute(() -> {
+            try {
+                // This is the same recovery command verified from Termux.
+                taskAdb.shell(host, adb,
+                    "su 0 am start -n com.gastonpg.replicagoogletv.bannereditor/com.gastonpg.replicagoogletv.MainActivity");
+
+                URL endpoint = new URL(base);
+                int serverPort = endpoint.getPort() >= 0 ? endpoint.getPort() :
+                    ("https".equalsIgnoreCase(endpoint.getProtocol()) ? 443 : 80);
+                boolean ready = false;
+                long deadline = System.currentTimeMillis() + 20000L;
+                while (System.currentTimeMillis() < deadline && !ready) {
+                    try (Socket probe = new Socket()) {
+                        probe.connect(new java.net.InetSocketAddress(host, serverPort), 1200);
+                        ready = true;
+                    } catch (Exception notReady) {
+                        Thread.sleep(500L);
+                    }
+                }
+                if (!ready) throw new java.io.IOException("El servidor del Launcher no respondió en el puerto " + serverPort + ".");
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    button.setEnabled(true);
+                    status.setText("Launcher activo. Detectando token y conectando…");
+                    detectTokenAndConnect();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (button != null) button.setEnabled(true);
+                    if (status != null) status.setText("No se pudo reactivar la conexión: " + shortError(e));
                 });
             }
         });
