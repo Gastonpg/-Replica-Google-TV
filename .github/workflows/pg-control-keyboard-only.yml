@@ -1,0 +1,50 @@
+name: Build PG Control keyboard only
+
+on:
+  push:
+    branches: ["pg-control-keyboard-clean"]
+    paths:
+      - "pgcontrol/**"
+      - "build.gradle"
+      - "settings.gradle"
+      - ".github/workflows/pg-control-keyboard-only.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-pg-control:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+      - name: Install Android platform, build tools and NDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;28.1.13356709"
+      - name: Build ARMv7 virtual mouse helper for PG Control
+        run: |
+          NDK="$ANDROID_HOME/ndk/28.1.13356709"
+          mkdir -p pgcontrol/src/main/assets
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi28-clang" pgcontrol/src/main/cpp/pgmouse.c -O2 -fPIE -pie -o pgcontrol/src/main/assets/pgmouse
+          file pgcontrol/src/main/assets/pgmouse
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build PG Control APK only
+        run: gradle :pgcontrol:assembleDebug --no-daemon
+      - name: Upload PG Control APK only
+        uses: actions/upload-artifact@v4
+        with:
+          name: PG-Control-keyboard-only
+          path: pgcontrol/build/outputs/apk/debug/pgcontrol-debug.apk
+          if-no-files-found: error
