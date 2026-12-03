@@ -48,3 +48,5 @@ jobs:
           name: PG-Control-keyboard-only
           path: pgcontrol/build/outputs/apk/debug/pgcontrol-debug.apk
           if-no-files-found: error
+
+# Trigger clean PG Control keyboard build.
