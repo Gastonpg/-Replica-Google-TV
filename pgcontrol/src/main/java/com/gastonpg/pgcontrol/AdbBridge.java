@@ -50,26 +50,11 @@ public final class AdbBridge {
         nextSocket.connect(new java.net.InetSocketAddress(host, port), 5000);
         nextSocket.setSoTimeout(15000);
         AdbConnection next = AdbConnection.create(nextSocket, crypto());
-        boolean ok;
-        try {
-            // Fail distinctly when the TV Box has not authorized this phone's current RSA key.
-            // The ADB daemon receives the public key and can show its authorization prompt.
-            ok = next.connect(20, TimeUnit.SECONDS, true);
-        } catch (AdbAuthenticationFailedException unauthorized) {
-            try { next.close(); } catch (Exception ignored) { }
-            try { nextSocket.close(); } catch (Exception ignored) { }
-            throw new IOException(
-                "El TV Box rechazó la clave ADB de este celular. Hay que autorizar la nueva clave RSA en el televisor.",
-                unauthorized);
-        } catch (Exception failure) {
-            try { next.close(); } catch (Exception ignored) { }
-            try { nextSocket.close(); } catch (Exception ignored) { }
-            throw failure;
-        }
+        boolean ok = next.connect(8, TimeUnit.SECONDS, false);
         if (!ok) {
             try { next.close(); } catch (Exception ignored) { }
             try { nextSocket.close(); } catch (Exception ignored) { }
-            throw new IOException("Se agotó el tiempo esperando la autorización ADB del TV Box.");
+            throw new IOException("ADB no respondió. Si aparece una autorización RSA en el televisor, aceptala y volvé a intentar.");
         }
         connection = next;
         socket = nextSocket;
