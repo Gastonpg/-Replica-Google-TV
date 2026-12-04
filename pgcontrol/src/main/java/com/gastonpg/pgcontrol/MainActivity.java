@@ -69,8 +69,6 @@ public class MainActivity extends Activity {
     private final AtomicBoolean keyboardDialogOpen = new AtomicBoolean(false);
     private EditText remoteImeInput;
     private String remoteImeLast = "";
-    private final StringBuilder remoteImePendingText = new StringBuilder();
-    private final Runnable remoteImeFlush = this::flushRemoteImeText;
 
     interface Done { void accept(JSONObject response); }
     interface AdbWork { void run(String host, int port) throws Exception; }
@@ -537,28 +535,13 @@ public class MainActivity extends Activity {
             android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
         remoteImeInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         root.addView(remoteImeInput, new LinearLayout.LayoutParams(1, 1));
+        // El texto se compone localmente en el POCO. Solo se transmite al confirmar
+        // con el tilde del teclado, en un único comando ADB (sin enviar letra por letra).
         remoteImeLast = "";
-        remoteImeInput.addTextChangedListener(new android.text.TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                String now = s == null ? "" : s.toString();
-                if (now.startsWith(remoteImeLast)) {
-                    String added = now.substring(remoteImeLast.length());
-                    if (!added.isEmpty()) queueRemoteImeText(added);
-                } else if (remoteImeLast.startsWith(now)) {
-                    int removed = remoteImeLast.length() - now.length();
-                    if (removed > 0) queueRemoteImeDelete(removed);
-                } else {
-                    queueRemoteImeReplace(now, remoteImeLast.length());
-                }
-                remoteImeLast = now;
-            }
-            public void afterTextChanged(android.text.Editable s) { }
-        });
         remoteImeInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO ||
                 actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_SEARCH) {
-                sendRemoteImeEnter();
+                sendRemoteImeText();
                 return true;
             }
             return false;
@@ -790,79 +773,39 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void queueRemoteImeText(String value) {
+    /** Envía el contenido completo del teclado del POCO al campo enfocado del TV Box. */
+    private void sendRemoteImeText() {
+        final String value = remoteImeInput == null ? "" : remoteImeInput.getText().toString();
         final String host = hostFromAddress();
         final int port = readAdbPort();
-        if (host == null || port < 1 || value == null || value.isEmpty()) return;
-        remoteImePendingText.append(value);
-        main.removeCallbacks(remoteImeFlush);
-        main.postDelayed(remoteImeFlush, 45);
-    }
-
-    private void flushRemoteImeText() {
-        if (remoteImePendingText.length() == 0) return;
-        final String value = remoteImePendingText.toString();
-        remoteImePendingText.setLength(0);
-        final String host = hostFromAddress();
-        final int port = readAdbPort();
-        if (host == null || port < 1) return;
-        keyboardIo.execute(() -> {
-            try { taskAdb.inputText(host, port, value); }
-            catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (remoteStatus != null) remoteStatus.setText("No se pudo escribir: " + shortError(e));
-                });
-            }
-        });
-    }
-
-    private void queueRemoteImeDelete(int count) {
-        final String host = hostFromAddress();
-        final int port = readAdbPort();
-        if (host == null || port < 1) return;
-        keyboardIo.execute(() -> {
-            try { taskAdb.keyEvents(host, port, 67, Math.min(count, 80)); }
-            catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (remoteStatus != null) remoteStatus.setText("No se pudo borrar: " + shortError(e));
-                });
-            }
-        });
-    }
-
-    private void queueRemoteImeReplace(String value, int oldLength) {
-        final String host = hostFromAddress();
-        final int port = readAdbPort();
-        if (host == null || port < 1) return;
-        keyboardIo.execute(() -> {
-            try {
-                taskAdb.replaceRemoteText(host, port, Math.min(oldLength, 120), value);
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (remoteStatus != null) remoteStatus.setText("No se pudo actualizar el texto: " + shortError(e));
-                });
-            }
-        });
-    }
-
-    private void sendRemoteImeEnter() {
-        final String host = hostFromAddress();
-        final int port = readAdbPort();
-        if (host == null || port < 1) return;
-        keyboardIo.execute(() -> {
-            try { taskAdb.key(host, port, 66); }
-            catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (remoteStatus != null) remoteStatus.setText("No se pudo confirmar: " + shortError(e));
-                });
-            }
-        });
         android.view.inputmethod.InputMethodManager imm =
             (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        if (imm != null && remoteImeInput != null) imm.hideSoftInputFromWindow(remoteImeInput.getWindowToken(), 0);
+        if (imm != null && remoteImeInput != null)
+            imm.hideSoftInputFromWindow(remoteImeInput.getWindowToken(), 0);
         keyboardDialogOpen.set(false);
         remoteImeLast = "";
         if (remoteImeInput != null) remoteImeInput.setText("");
+        if (value.isEmpty()) return;
+        if (host == null || port < 1) {
+            if (remoteStatus != null) remoteStatus.setText("No hay conexión ADB con el TV Box.");
+            return;
+        }
+        if (remoteStatus != null) remoteStatus.setText("Enviando texto completo…");
+        keyboardIo.execute(() -> {
+            try {
+                // Una sola operación para todo el texto: no se transmite cada pulsación.
+                taskAdb.inputText(host, port, value);
+                runOnUiThread(() -> {
+                    if (remoteVisible && remoteStatus != null)
+                        remoteStatus.setText("Texto enviado al TV Box.");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (remoteStatus != null)
+                        remoteStatus.setText("No se pudo enviar el texto: " + shortError(e));
+                });
+            }
+        });
     }
 
     private void sendMouseClick() {
