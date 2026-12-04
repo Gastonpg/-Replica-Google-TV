@@ -19,6 +19,7 @@ import java.net.URL;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.*;
+import java.text.SimpleDateFormat;
 import android.app.AlertDialog;
 import android.widget.EditText;
 import android.widget.Button;
@@ -345,6 +346,18 @@ public class MainActivity extends Activity {
         panel.addView(connectControl, new android.widget.LinearLayout.LayoutParams(-1, -2));
         connectControl.setOnClickListener(v -> showPgControlConnection());
 
+        Button clockToggle = new Button(this);
+        clockToggle.setAllCaps(false);
+        final boolean[] clockState = {prefs.getBoolean("clock_widget_enabled", true)};
+        clockToggle.setText(clockState[0] ? "Reloj Liquid Glass: Visible" : "Reloj Liquid Glass: Oculto");
+        panel.addView(clockToggle, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        clockToggle.setOnClickListener(v -> {
+            clockState[0] = !clockState[0];
+            prefs.edit().putBoolean("clock_widget_enabled", clockState[0]).apply();
+            clockToggle.setText(clockState[0] ? "Reloj Liquid Glass: Visible" : "Reloj Liquid Glass: Oculto");
+            if (home != null) home.setClockWidgetEnabled(clockState[0]);
+        });
+
         Button glassToggle = new Button(this);
         glassToggle.setAllCaps(false);
         final boolean[] glassState = {prefs.getBoolean("liquid_glass_enabled", true)};
@@ -479,6 +492,9 @@ public class MainActivity extends Activity {
         private final Activity a;
         private int themeColor;
         private boolean liquidGlassEnabled;
+        private boolean clockWidgetEnabled;
+        private String clockTime = "--:--";
+        private String clockDate = "";
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private Canvas c;
         private Bitmap profileBitmap;
@@ -564,6 +580,19 @@ public class MainActivity extends Activity {
         private final ArrayList<SnowParticle> snowParticles = new ArrayList<>();
         private final Random particleRandom = new Random(7312026L);
         private long lastParticleFrame = 0L;
+        private final Runnable clockTicker = new Runnable() {
+            @Override public void run() {
+                try {
+                    Date now = new Date();
+                    Locale locale = new Locale("es", "AR");
+                    clockTime = new SimpleDateFormat("HH:mm", locale).format(now);
+                    clockDate = new SimpleDateFormat("EEEE d 'de' MMMM", locale).format(now);
+                    if (clockDate.length() > 0) clockDate = clockDate.substring(0, 1).toUpperCase(locale) + clockDate.substring(1);
+                    invalidate();
+                } catch (Exception ignored) { }
+                catalogHandler.postDelayed(this, 1000L);
+            }
+        };
         private final Runnable particleAnimation = new Runnable() {
             @Override public void run() {
                 advanceSnowParticles();
@@ -596,6 +625,7 @@ public class MainActivity extends Activity {
             android.content.SharedPreferences launcherPrefs = a.getSharedPreferences(PREFS, MODE_PRIVATE);
             themeColor = launcherPrefs.getInt("launcher_theme_color", 0xFF263B59);
             liquidGlassEnabled = launcherPrefs.getBoolean("liquid_glass_enabled", true);
+            clockWidgetEnabled = launcherPrefs.getBoolean("clock_widget_enabled", true);
             setFocusable(true);
             setFocusableInTouchMode(true);
             setLongClickable(true);
@@ -613,12 +643,14 @@ public class MainActivity extends Activity {
             catalogHandler.postDelayed(catalogRotation, 6000L);
             catalogHandler.postDelayed(catalogSourceRotation, 20000L);
             catalogHandler.postDelayed(catalogRefresh, 50L * 1000L);
+            catalogHandler.post(clockTicker);
             catalogHandler.removeCallbacks(particleAnimation);
             catalogHandler.postDelayed(particleAnimation, 33L);
         }
 
         void setThemeColor(int color) { themeColor = color; invalidate(); }
         void setLiquidGlassEnabled(boolean enabled) { liquidGlassEnabled = enabled; invalidate(); }
+        void setClockWidgetEnabled(boolean enabled) { clockWidgetEnabled = enabled; invalidate(); }
 
         void requestProfileImage() { ((MainActivity)a).chooseProfileImage(); }
 
@@ -885,6 +917,19 @@ public class MainActivity extends Activity {
             centerLabel("⚙", 1710, 77, 23, 0xFFE8F0FA, true);
             glass(1751, 46, 1801, 96, 25, focused == 22);
             drawProfileAvatar();
+
+            // Compact date/time widget: independent from the Liquid Glass master switch.
+            if (clockWidgetEnabled) {
+                glass(1490, 124, 1840, 246, 25, false);
+                reset();
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(1.4f);
+                p.setColor(liquidGlassEnabled ? 0x88E4F2FF : 0x668D9EB2);
+                c.drawRoundRect(1490, 124, 1840, 246, 25, 25, p);
+                reset();
+                centerLabel(clockTime, 1665, 190, 48, 0xFFF7FAFF, true);
+                centerLabel(clockDate, 1665, 220, 17, 0xFFD4DFEE, false);
+            }
 
             // The cinematic backdrop stays unobstructed; no separate translucent hero rectangle.
             for (int i = 0; i < 5; i++) {
