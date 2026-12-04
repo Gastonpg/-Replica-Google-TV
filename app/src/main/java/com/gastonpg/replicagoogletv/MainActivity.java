@@ -1612,7 +1612,7 @@ public class MainActivity extends Activity {
                 final Bitmap completed = result;
                 post(() -> {
                     if (completed == null) return;
-                    if (generation != glassBlurGeneration || source != heroBackdrop || isDetachedFromWindow()) {
+                    if (generation != glassBlurGeneration || source != heroBackdrop) {
                         if (!completed.isRecycled()) completed.recycle();
                         return;
                     }
