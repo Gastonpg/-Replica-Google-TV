@@ -74,6 +74,12 @@ public class MainActivity extends Activity {
     private AdbBridge keyboardAdb;
     private AlertDialog remoteKeyboardDialog;
     private volatile boolean remoteTextServicePrepared = false;
+    // El teclado usa un canal TCP local: ADB solo instala el servicio compañero.
+    private final ExecutorService wifiKeyboardConnectIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService wifiKeyboardSendIo = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean wifiKeyboardConnecting = new AtomicBoolean(false);
+    private volatile Socket wifiKeyboardSocket;
+    private volatile java.io.BufferedWriter wifiKeyboardWriter;
 
     interface Done { void accept(JSONObject response); }
     interface AdbWork { void run(String host, int port) throws Exception; }
@@ -448,7 +454,6 @@ public class MainActivity extends Activity {
     private void showRemote() {
         remoteVisible = true;
         touchpadMode = true;
-        remoteTextServicePrepared = false;
         main.removeCallbacks(captureLoop);
         LinearLayout root = column();
         root.setPadding(dp(12), dp(10), dp(12), dp(12));
@@ -533,6 +538,11 @@ public class MainActivity extends Activity {
         Button tasks = smallButton("Multitarea", BLUE);
         tasks.setOnClickListener(v -> showTasksDialog());
         modeRow.addView(tasks, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        Button keyboard = smallButton("Teclado", PANEL2);
+        keyboard.setOnClickListener(v -> showNativeRemoteKeyboard());
+        LinearLayout.LayoutParams keyboardLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        keyboardLp.leftMargin = dp(8);
+        modeRow.addView(keyboard, keyboardLp);
         root.addView(modeRow);
         // El cuadro blanco de escritura se crea al detectar un campo de texto en el TV.
         remoteKeyboardDialog = null;
@@ -778,22 +788,98 @@ public class MainActivity extends Activity {
     }
 
     private void scheduleRemoteTextPreparation(String host, int port) {
-        if (remoteTextServicePrepared || !keyboardSetupPending.compareAndSet(false, true)) return;
+        if (remoteTextServicePrepared) {
+            connectWifiKeyboard(host);
+            return;
+        }
+        if (!keyboardSetupPending.compareAndSet(false, true)) return;
         keyboardSetupIo.execute(() -> {
             try {
                 prepareRemoteTextService(host, port);
                 remoteTextServicePrepared = true;
                 runOnUiThread(() -> {
                     if (remoteVisible && remoteStatus != null)
-                        remoteStatus.setText("Entrada rápida lista.");
+                        remoteStatus.setText("Servicio de teclado listo · conectando por Wi-Fi…");
                 });
+                connectWifiKeyboard(host);
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (remoteVisible && remoteStatus != null)
-                        remoteStatus.setText("Preparación de texto: " + shortError(e));
+                        remoteStatus.setText("No se pudo preparar el teclado del TV: " + shortError(e));
                 });
             } finally {
                 keyboardSetupPending.set(false);
+            }
+        });
+    }
+
+    /** Conexión persistente al compañero del TV; el texto ya no viaja por ADB. */
+    private void connectWifiKeyboard(String host) {
+        if (!wifiKeyboardConnecting.compareAndSet(false, true)) return;
+        wifiKeyboardConnectIo.execute(() -> {
+            try {
+                while (remoteVisible && !isFinishing()) {
+                    Socket socket = null;
+                    try {
+                        socket = new Socket();
+                        socket.connect(new java.net.InetSocketAddress(host, 8766), 1800);
+                        socket.setTcpNoDelay(true);
+                        socket.setKeepAlive(true);
+                        java.io.BufferedReader reader = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(socket.getInputStream(), "UTF-8"));
+                        java.io.BufferedWriter writer = new java.io.BufferedWriter(
+                            new java.io.OutputStreamWriter(socket.getOutputStream(), "UTF-8"));
+                        wifiKeyboardSocket = socket;
+                        wifiKeyboardWriter = writer;
+                        runOnUiThread(() -> {
+                            if (remoteVisible && remoteStatus != null)
+                                remoteStatus.setText("Teclado conectado por Wi-Fi.");
+                        });
+                        String line;
+                        while (remoteVisible && (line = reader.readLine()) != null) {
+                            final String message = line;
+                            if (message.startsWith("FOCUS")) {
+                                main.post(() -> showNativeRemoteKeyboard());
+                            } else if (message.startsWith("ACK\\t")) {
+                                final boolean ok = message.endsWith("1");
+                                main.post(() -> {
+                                    if (remoteVisible && remoteStatus != null)
+                                        remoteStatus.setText(ok ? "Texto enviado al TV Box." : "El TV no pudo insertar el texto en ese campo.");
+                                });
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (wifiKeyboardSocket == socket) {
+                            wifiKeyboardSocket = null;
+                            wifiKeyboardWriter = null;
+                        }
+                        if (socket != null) try { socket.close(); } catch (Exception ignored) { }
+                    }
+                    if (remoteVisible) try { Thread.sleep(900); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); break; }
+                }
+            } finally {
+                wifiKeyboardConnecting.set(false);
+            }
+        });
+    }
+
+    private void sendWifiKeyboardText(String value) {
+        wifiKeyboardSendIo.execute(() -> {
+            try {
+                java.io.BufferedWriter writer = wifiKeyboardWriter;
+                if (writer == null || wifiKeyboardSocket == null || wifiKeyboardSocket.isClosed())
+                    throw new Exception("El canal Wi-Fi con el TV todavía no está conectado.");
+                String encoded = android.util.Base64.encodeToString(value.getBytes("UTF-8"), android.util.Base64.NO_WRAP);
+                synchronized (writer) {
+                    writer.write("TEXT\\t" + encoded + "\\n");
+                    writer.flush();
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (remoteVisible && remoteStatus != null)
+                        remoteStatus.setText("No se pudo enviar por Wi-Fi: " + shortError(e));
+                });
             }
         });
     }
@@ -804,7 +890,7 @@ public class MainActivity extends Activity {
         final String service = pkg + "/com.gastonpg.pgcontrol.PgTextAccessibilityService";
         String version = keyboardSetupAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
         boolean installedUpdated = false;
-        if (version == null || !version.contains("versionCode=3")) {
+        if (version == null || !version.contains("versionCode=5")) {
             java.io.FileInputStream in = new java.io.FileInputStream(getPackageCodePath());
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192]; int n;
@@ -833,6 +919,8 @@ public class MainActivity extends Activity {
             keyboardSetupAdb.shell(host, port, "su 0 settings put secure enabled_accessibility_services '" +
                 next + "' && settings put secure accessibility_enabled 1");
         }
+        // Give Android a moment to bind the newly enabled accessibility service.
+        Thread.sleep(900L);
         // Recover the stock keyboard if an earlier PG build changed the TV's default IME.
         String currentIme = keyboardSetupAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
         if (currentIme.contains("PgRemoteImeService")) {
@@ -893,46 +981,27 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Un solo envío de texto completo; el TV lo aplica sobre el nodo editable enfocado. */
+    /** Envía el texto completo por el canal TCP local, sin ADB ni transmisión carácter a carácter. */
     private void sendRemoteImeText(EditText editor) {
         final String value = editor == null ? "" : editor.getText().toString();
         if (value.isEmpty()) return;
-        final String host = hostFromAddress();
-        final int port = readAdbPort();
         if (remoteKeyboardDialog != null) {
             try { remoteKeyboardDialog.dismiss(); } catch (Exception ignored) { }
             remoteKeyboardDialog = null;
         }
         keyboardDialogOpen.set(false);
-        if (host == null || port < 1) {
-            if (remoteStatus != null) remoteStatus.setText("No hay conexión ADB con el TV Box.");
+        if (wifiKeyboardSocket == null || wifiKeyboardSocket.isClosed()) {
+            if (remoteStatus != null) remoteStatus.setText("Reconectando el teclado Wi-Fi…");
+            String host = hostFromAddress();
+            if (host != null) connectWifiKeyboard(host);
+            if (remoteStatus != null) remoteStatus.postDelayed(() -> {
+                if (wifiKeyboardSocket != null && !wifiKeyboardSocket.isClosed()) sendWifiKeyboardText(value);
+                else if (remoteStatus != null) remoteStatus.setText("No hay conexión con el servicio de teclado del TV.");
+            }, 1200L);
             return;
         }
-        if (remoteStatus != null) remoteStatus.setText("Enviando texto…");
-        keyboardSetupIo.execute(() -> {
-            try {
-                String encoded = android.util.Base64.encodeToString(
-                    value.getBytes("UTF-8"), android.util.Base64.NO_WRAP);
-                if (!remoteTextServicePrepared) {
-                    prepareRemoteTextService(host, port);
-                    remoteTextServicePrepared = true;
-                }
-                String result = keyboardAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
-                    "/com.gastonpg.pgcontrol.PgTextReceiver -a " + getPackageName() +
-                    ".COMMIT_TEXT --es text_b64 " + encoded);
-                if (result == null || !result.contains("result=1"))
-                    throw new Exception("El TV no confirmó que el campo recibiera el texto: " + result);
-                runOnUiThread(() -> {
-                    if (remoteVisible && remoteStatus != null)
-                        remoteStatus.setText("Texto insertado en el TV Box.");
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (remoteStatus != null)
-                        remoteStatus.setText("No se pudo insertar el texto: " + shortError(e));
-                });
-            }
-        });
+        if (remoteStatus != null) remoteStatus.setText("Enviando texto por Wi-Fi…");
+        sendWifiKeyboardText(value);
     }
 
     private void restoreRemoteImeIfNeeded() {
@@ -965,7 +1034,7 @@ public class MainActivity extends Activity {
         mouseIo.execute(() -> {
             try {
                 adb.nativeMouseClick();
-                main.postDelayed(() -> probeRemoteTextField(), 120);
+
             }
             catch (Exception e) {
                 nativeMouseReady = false;
@@ -995,7 +1064,7 @@ public class MainActivity extends Activity {
             if (Math.max(Math.abs(dx), Math.abs(dy)) < dp(12)) {
                 sendAdb((h,p) -> {
                     adb.tap(h,p,end[0],end[1]);
-                    main.postDelayed(this::probeRemoteTextField, 180);
+
                 });
             } else {
                 sendAdb((h,p) -> adb.swipe(h,p,start[0],start[1],end[0],end[1],duration));
@@ -1396,6 +1465,12 @@ public class MainActivity extends Activity {
         if (taskAdb != null) taskAdb.close();
         if (keyboardSetupAdb != null) keyboardSetupAdb.close();
         if (keyboardAdb != null) keyboardAdb.close();
+        Socket wifiSocket = wifiKeyboardSocket;
+        wifiKeyboardSocket = null;
+        wifiKeyboardWriter = null;
+        if (wifiSocket != null) try { wifiSocket.close(); } catch (Exception ignored) { }
+        wifiKeyboardConnectIo.shutdownNow();
+        wifiKeyboardSendIo.shutdownNow();
         io.shutdownNow();
         previewIo.shutdownNow();
         volumeIo.shutdownNow();
