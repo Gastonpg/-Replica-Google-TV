@@ -501,6 +501,10 @@ public class MainActivity extends Activity {
         private Bitmap logoBitmap;
         private Bitmap heroBackdrop;
         private Bitmap blurredHeroBackdrop;
+        // Blur work stays off the UI thread so hero changes never freeze D-pad navigation.
+        private final java.util.concurrent.ExecutorService glassBlurExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+        private int glassBlurGeneration = 0;
         private final ArrayList<Bitmap> heroRotationBackdrops = new ArrayList<>();
         private int heroRotationIndex = 0;
         private final ArrayList<Bitmap> featuredBackdrops = new ArrayList<>();
@@ -1558,10 +1562,33 @@ public class MainActivity extends Activity {
         }
 
         private void refreshBlurredHero() {
-            if (blurredHeroBackdrop != null && !blurredHeroBackdrop.isRecycled()) blurredHeroBackdrop.recycle();
-            blurredHeroBackdrop = null;
-            if (heroBackdrop == null || heroBackdrop.isRecycled()) return;
-            blurredHeroBackdrop = makeGlassBlur(heroBackdrop);
+            final Bitmap source = heroBackdrop;
+            final int generation = ++glassBlurGeneration;
+            if (source == null || source.isRecycled()) {
+                if (blurredHeroBackdrop != null && !blurredHeroBackdrop.isRecycled()) blurredHeroBackdrop.recycle();
+                blurredHeroBackdrop = null;
+                invalidate();
+                return;
+            }
+            // Keep the previous frosted frame visible while the next one is prepared.
+            glassBlurExecutor.execute(() -> {
+                Bitmap result = null;
+                try {
+                    if (!source.isRecycled()) result = makeGlassBlur(source);
+                } catch (Throwable ignored) { }
+                final Bitmap completed = result;
+                post(() -> {
+                    if (completed == null) return;
+                    if (generation != glassBlurGeneration || source != heroBackdrop || isDetachedFromWindow()) {
+                        if (!completed.isRecycled()) completed.recycle();
+                        return;
+                    }
+                    Bitmap previous = blurredHeroBackdrop;
+                    blurredHeroBackdrop = completed;
+                    if (previous != null && previous != completed && !previous.isRecycled()) previous.recycle();
+                    invalidate();
+                });
+            });
         }
 
         private void drawCenterCrop(Bitmap bitmap, RectF destination) {
