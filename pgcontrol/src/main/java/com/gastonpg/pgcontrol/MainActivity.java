@@ -607,6 +607,26 @@ public class MainActivity extends Activity {
         root.addView(volumePanel);
 
         setContentView(root);
+        // If the user dismisses the phone IME with Back, release the guard.
+        // Otherwise the next tap on a TV text field is ignored forever.
+        final boolean[] phoneImeWasVisible = { false };
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            boolean imeVisible;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                imeVisible = insets.isVisible(android.view.WindowInsets.Type.ime());
+            } else {
+                imeVisible = insets.getSystemWindowInsetBottom() > dp(150);
+            }
+            if (imeVisible) {
+                phoneImeWasVisible[0] = true;
+            } else if (phoneImeWasVisible[0]) {
+                phoneImeWasVisible[0] = false;
+                keyboardDialogOpen.set(false);
+                remoteImeLast = "";
+            }
+            return view.onApplyWindowInsets(insets);
+        });
+        root.requestApplyInsets();
         warmRemoteKeyboardChannel();
         startNativeMouse();
         loadVolume();
