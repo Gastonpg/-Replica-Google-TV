@@ -3,13 +3,13 @@
     <application android:theme="@android:style/Theme.Material.NoActionBar"
         android:label="PG Control 2.1" android:usesCleartextTraffic="true"
         android:allowBackup="false">
-        <activity android:name=".MainActivity" android:screenOrientation="portrait" android:exported="true">
+        <activity android:name="com.gastonpg.pgcontrol.MainActivity" android:screenOrientation="portrait" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service android:name=".PgTextAccessibilityService"
+        <service android:name="com.gastonpg.pgcontrol.PgTextAccessibilityService"
             android:label="PG Control · Entrada de texto"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true">
@@ -17,7 +17,7 @@
             <meta-data android:name="android.accessibilityservice"
                 android:resource="@xml/pg_text_accessibility" />
         </service>
-        <receiver android:name=".PgTextReceiver" android:exported="true">
+        <receiver android:name="com.gastonpg.pgcontrol.PgTextReceiver" android:exported="true">
             <intent-filter><action android:name="com.gastonpg.pgcontrol.dev.COMMIT_TEXT" /></intent-filter>
         </receiver>
     </application>
