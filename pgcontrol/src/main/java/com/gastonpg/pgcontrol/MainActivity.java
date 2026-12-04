@@ -68,8 +68,7 @@ public class MainActivity extends Activity {
     private final AtomicBoolean keyboardProbePending = new AtomicBoolean(false);
     private final AtomicBoolean keyboardDialogOpen = new AtomicBoolean(false);
     private AlertDialog remoteKeyboardDialog;
-    private String previousTvIme = "";
-    private volatile boolean remoteImePrepared = false;
+    private volatile boolean remoteTextServicePrepared = false;
 
     interface Done { void accept(JSONObject response); }
     interface AdbWork { void run(String host, int port) throws Exception; }
@@ -442,6 +441,7 @@ public class MainActivity extends Activity {
     private void showRemote() {
         remoteVisible = true;
         touchpadMode = true;
+        remoteTextServicePrepared = false;
         main.removeCallbacks(captureLoop);
         LinearLayout root = column();
         root.setPadding(dp(12), dp(10), dp(12), dp(12));
@@ -741,49 +741,62 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Instala una vez el IME auxiliar en el TV Box y lo activa para recibir texto instantáneo. */
+    /** El servicio compañero del TV inserta el texto en el campo enfocado con ACTION_SET_TEXT. */
     private void ensureRemoteImeAndShowKeyboard(String host, int port) {
         if (keyboardDialogOpen.get() || !remoteVisible) return;
-        try {
-            if (!remoteImePrepared) {
-                final String pkg = getPackageName();
-                final String service = pkg + "/.PgRemoteImeService";
-                String installed = taskAdb.shell(host, port, "su 0 pm path " + pkg);
-                if (installed == null || !installed.contains("package:")) {
-                    java.io.File apk = new java.io.File(getPackageCodePath());
-                    java.io.FileInputStream in = new java.io.FileInputStream(apk);
-                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[8192]; int n;
-                    while ((n = in.read(buffer)) > 0) bytes.write(buffer, 0, n);
-                    in.close();
-                    String encoded = android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
-                    taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-ime.b64 /data/local/tmp/pgcontrol-ime.apk");
-                    for (int offset = 0; offset < encoded.length(); offset += 1600) {
-                        String part = encoded.substring(offset, Math.min(encoded.length(), offset + 1600));
-                        taskAdb.shell(host, port, "su 0 sh -c 'printf %s " + part + " >> /data/local/tmp/pgcontrol-ime.b64'");
-                    }
-                    taskAdb.shell(host, port, "su 0 sh -c 'base64 -d /data/local/tmp/pgcontrol-ime.b64 > /data/local/tmp/pgcontrol-ime.apk && chmod 644 /data/local/tmp/pgcontrol-ime.apk'");
-                    String install = taskAdb.shell(host, port, "su 0 pm install -r /data/local/tmp/pgcontrol-ime.apk");
-                    if (install == null || !install.contains("Success"))
-                        throw new Exception("No se pudo instalar el teclado auxiliar en el TV Box: " + install);
-                    taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-ime.b64 /data/local/tmp/pgcontrol-ime.apk");
-                }
-                String currentIme = taskAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
-                if (!currentIme.contains("PgRemoteImeService")) {
-                    if (!currentIme.isEmpty() && !"null".equals(currentIme)) {
-                        previousTvIme = currentIme;
-                        getPreferences(0).edit().putString("pg_previous_tv_ime", currentIme).apply();
-                    }
-                    taskAdb.shell(host, port, "su 0 sh -c 'ime enable " + service + " && ime set " + service + "'");
-                }
-                remoteImePrepared = true;
-            }
-            runOnUiThread(this::showNativeRemoteKeyboard);
-        } catch (Exception e) {
+        if (!remoteTextServicePrepared) {
             runOnUiThread(() -> {
-                if (remoteStatus != null)
-                    remoteStatus.setText("No se pudo preparar el teclado rápido: " + shortError(e));
+                if (remoteStatus != null) remoteStatus.setText("Preparando entrada rápida…");
             });
+            keyboardIo.execute(() -> {
+                try {
+                    prepareRemoteTextService(host, port);
+                    remoteTextServicePrepared = true;
+                    if (remoteVisible) runOnUiThread(this::showNativeRemoteKeyboard);
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        if (remoteStatus != null)
+                            remoteStatus.setText("No se pudo activar la entrada rápida: " + shortError(e));
+                    });
+                }
+            });
+            return;
+        }
+        runOnUiThread(this::showNativeRemoteKeyboard);
+    }
+
+    /** Instala/actualiza el compañero en el TV y habilita su servicio de accesibilidad sin cambiar el IME. */
+    private void prepareRemoteTextService(String host, int port) throws Exception {
+        final String pkg = getPackageName();
+        final String service = pkg + "/.PgTextAccessibilityService";
+        String version = taskAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
+        if (version == null || !version.contains("versionCode=2")) {
+            java.io.FileInputStream in = new java.io.FileInputStream(getPackageCodePath());
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192]; int n;
+            while ((n = in.read(buffer)) > 0) bytes.write(buffer, 0, n);
+            in.close();
+            String encoded = android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+            String install = taskAdb.shell(host, port,
+                "su 0 sh -c 'echo " + encoded +
+                " | base64 -d > /data/local/tmp/pgcontrol-text.apk && chmod 644 /data/local/tmp/pgcontrol-text.apk && pm install -r /data/local/tmp/pgcontrol-text.apk'");
+            if (install == null || !install.contains("Success"))
+                throw new Exception("No se pudo actualizar el compañero del TV: " + install);
+            taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-text.apk");
+        }
+        String enabled = taskAdb.shell(host, port, "su 0 settings get secure enabled_accessibility_services").trim();
+        if (!enabled.contains(service)) {
+            String next = (enabled.isEmpty() || "null".equals(enabled)) ? service : enabled + ":" + service;
+            taskAdb.shell(host, port, "su 0 settings put secure enabled_accessibility_services '" +
+                next + "' && settings put secure accessibility_enabled 1");
+        }
+        // Recover the stock keyboard if an earlier PG build changed the TV's default IME.
+        String currentIme = taskAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
+        if (currentIme.contains("PgRemoteImeService")) {
+            String previous = getPreferences(0).getString("pg_previous_tv_ime",
+                "com.android.inputmethod.latin/.LatinIME");
+            taskAdb.shell(host, port, "su 0 ime set " + previous);
+            getPreferences(0).edit().remove("pg_previous_tv_ime").apply();
         }
     }
 
@@ -837,7 +850,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Envía todo el texto al IME del TV mediante un único commitText, sin input text por carácter. */
+    /** Un solo envío de texto completo; el TV lo aplica sobre el nodo editable enfocado. */
     private void sendRemoteImeText(EditText editor) {
         final String value = editor == null ? "" : editor.getText().toString();
         if (value.isEmpty()) return;
@@ -857,23 +870,27 @@ public class MainActivity extends Activity {
             try {
                 String encoded = android.util.Base64.encodeToString(
                     value.getBytes("UTF-8"), android.util.Base64.NO_WRAP);
-                taskAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
-                    "/.PgRemoteImeReceiver -a " + getPackageName() +
+                String result = taskAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
+                    "/.PgTextReceiver -a " + getPackageName() +
                     ".COMMIT_TEXT --es text_b64 " + encoded);
+                if (result == null || !result.contains("result=1"))
+                    throw new Exception("El TV no confirmó que el campo recibiera el texto: " + result);
                 runOnUiThread(() -> {
                     if (remoteVisible && remoteStatus != null)
-                        remoteStatus.setText("Texto enviado al TV Box.");
+                        remoteStatus.setText("Texto insertado en el TV Box.");
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (remoteStatus != null)
-                        remoteStatus.setText("No se pudo enviar el texto: " + shortError(e));
+                        remoteStatus.setText("No se pudo insertar el texto: " + shortError(e));
                 });
             }
         });
     }
 
     private void restoreRemoteImeIfNeeded() {
+        // La entrada rápida nueva no cambia el teclado predeterminado del TV.
+        // Este bloque solo repara instalaciones antiguas que dejaron activo el IME de PG.
         final String previous = getPreferences(0).getString("pg_previous_tv_ime", "");
         if (previous == null || previous.isEmpty()) return;
         String savedAddress = getPreferences(0).getString("address", "");
@@ -886,9 +903,9 @@ public class MainActivity extends Activity {
         if (host == null || host.isEmpty() || port < 1) return;
         keyboardIo.execute(() -> {
             try {
-                taskAdb.shell(host, port, "su 0 ime set " + previous);
+                String current = taskAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
+                if (current.contains("PgRemoteImeService")) taskAdb.shell(host, port, "su 0 ime set " + previous);
                 getPreferences(0).edit().remove("pg_previous_tv_ime").apply();
-                remoteImePrepared = false;
             } catch (Exception ignored) { }
         });
     }
