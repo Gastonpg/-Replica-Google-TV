@@ -204,8 +204,8 @@ public final class AdbBridge {
         // Android's "input text" understands %s as a space. Remove control
         // characters that would otherwise split the shell command or submit
         // an unintended key event.
-        String clean = value.replace("\\r", " ").replace("\\n", " ")
-            .replace("\\t", " ");
+        String clean = value.replace("\r", " ").replace("\n", " ")
+            .replace("\t", " ");
         String encoded = clean.replace(" ", "%s");
         // Keep the complete text as one POSIX shell argument, including quotes.
         String quoted = "'" + encoded.replace("'", "'\\''") + "'";
