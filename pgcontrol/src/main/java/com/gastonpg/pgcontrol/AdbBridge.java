@@ -24,6 +24,8 @@ public final class AdbBridge {
     private String connectedHost;
     private int connectedPort;
     private AdbStream nativeMouseStream;
+    // Dedicated persistent shell channel for remote keyboard input.
+    private AdbStream remoteKeyboardStream;
 
     public AdbBridge(Context context) {
         this.context = context.getApplicationContext();
@@ -198,42 +200,70 @@ public final class AdbBridge {
     }
 
 
-    /** Type text into the currently focused TV input field without disturbing the uinput mouse stream. */
+    /** Start one persistent root shell dedicated to keyboard commands. */
+    public synchronized void startRemoteKeyboard(String host, int port) throws Exception {
+        ensureConnected(host, port);
+        if (remoteKeyboardStream != null && !remoteKeyboardStream.isClosed()) return;
+        stopRemoteKeyboard();
+        AdbStream stream = connection.open(
+            "shell:su 0 sh -c 'while IFS= read -r cmd; do eval \"$cmd\" >/dev/null 2>&1; done'");
+        remoteKeyboardStream = stream;
+    }
+
+    /** Write a command to the already-open keyboard shell; no new ADB shell per keystroke. */
+    public synchronized void remoteKeyboardCommand(String host, int port, String command) throws Exception {
+        if (remoteKeyboardStream == null || remoteKeyboardStream.isClosed())
+            startRemoteKeyboard(host, port);
+        byte[] bytes = (command + "\n").getBytes("UTF-8");
+        remoteKeyboardStream.write(bytes);
+    }
+
+    private static String quoteInputText(String value) {
+        String clean = value.replace("\r", " ").replace("\n", " ").replace("\t", " ");
+        String encoded = clean.replace(" ", "%s");
+        return "'" + encoded.replace("'", "'\\''") + "'";
+    }
+
+    /** Text is delivered through the persistent keyboard stream. */
     public synchronized void inputText(String host, int port, String value) throws Exception {
         if (value == null || value.isEmpty()) return;
-        // Android's "input text" understands %s as a space. Remove control
-        // characters that would otherwise split the shell command or submit
-        // an unintended key event.
-        String clean = value.replace("\r", " ").replace("\n", " ")
-            .replace("\t", " ");
-        String encoded = clean.replace(" ", "%s");
-        // Keep the complete text as one POSIX shell argument, including quotes.
-        String quoted = "'" + encoded.replace("'", "'\\''") + "'";
-        String result = shell(host, port, "su 0 input text " + quoted + " && echo PG_INPUT_TEXT_OK");
-        if (result == null || !result.contains("PG_INPUT_TEXT_OK")) {
-            throw new IOException("Android no confirmó la escritura del texto.");
-        }
+        remoteKeyboardCommand(host, port, "input text " + quoteInputText(value));
     }
 
     public synchronized void key(String host, int port, int keyCode) throws Exception {
-        shell(host, port, "su 0 input keyevent " + keyCode);
+        remoteKeyboardCommand(host, port, "input keyevent " + keyCode);
     }
 
-    /** Send a sequence of repeated key events in one ADB shell round trip. */
+    /** Send repeated key events in one write to the persistent keyboard shell. */
     public synchronized void keyEvents(String host, int port, int keyCode, int count) throws Exception {
         if (count <= 0) return;
-        StringBuilder command = new StringBuilder("su 0 input keyevent");
+        StringBuilder command = new StringBuilder("input keyevent");
         for (int i = 0; i < Math.min(count, 120); i++) command.append(' ').append(keyCode);
-        shell(host, port, command.toString());
+        remoteKeyboardCommand(host, port, command.toString());
     }
 
-    /** Move to the end, then delete the previous text using one ADB command. */
+    /** Move to the end, delete old text, and optionally type replacement in one stream write. */
     public synchronized void keyEvents(String host, int port, int firstKeyCode,
                                         int repeatedKeyCode, int repeatCount) throws Exception {
-        StringBuilder command = new StringBuilder("su 0 input keyevent ").append(firstKeyCode);
+        StringBuilder command = new StringBuilder("input keyevent ").append(firstKeyCode);
         for (int i = 0; i < Math.min(repeatCount, 120); i++)
             command.append(' ').append(repeatedKeyCode);
-        shell(host, port, command.toString());
+        remoteKeyboardCommand(host, port, command.toString());
+    }
+
+    public synchronized void replaceRemoteText(String host, int port, int oldLength, String value) throws Exception {
+        StringBuilder command = new StringBuilder("input keyevent 123");
+        for (int i = 0; i < Math.min(oldLength, 120); i++) command.append(" 67");
+        if (value != null && !value.isEmpty())
+            command.append("; input text ").append(quoteInputText(value));
+        remoteKeyboardCommand(host, port, command.toString());
+    }
+
+    public synchronized void stopRemoteKeyboard() {
+        if (remoteKeyboardStream != null) {
+            try { if (!remoteKeyboardStream.isClosed()) remoteKeyboardStream.close(); } catch (Exception ignored) { }
+        }
+        remoteKeyboardStream = null;
     }
 
     public synchronized String recentTasks(String host, int port) throws Exception {
@@ -259,6 +289,7 @@ public final class AdbBridge {
 
     public synchronized void close() {
         stopNativeMouse();
+        stopRemoteKeyboard();
         if (connection != null) {
             try { connection.close(); } catch (Exception ignored) { }
         }
