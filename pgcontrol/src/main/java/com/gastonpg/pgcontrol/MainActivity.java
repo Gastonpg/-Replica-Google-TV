@@ -791,6 +791,7 @@ public class MainActivity extends Activity {
         final String pkg = getPackageName();
         final String service = pkg + "/.PgTextAccessibilityService";
         String version = taskAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
+        boolean installedUpdated = false;
         if (version == null || !version.contains("versionCode=3")) {
             java.io.FileInputStream in = new java.io.FileInputStream(getPackageCodePath());
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -811,10 +812,12 @@ public class MainActivity extends Activity {
             if (install == null || !install.contains("Success"))
                 throw new Exception("No se pudo instalar el compañero del TV: " + install);
             taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-text.apk");
+            installedUpdated = true;
         }
         String enabled = taskAdb.shell(host, port, "su 0 settings get secure enabled_accessibility_services").trim();
-        if (!enabled.contains(service)) {
-            String next = (enabled.isEmpty() || "null".equals(enabled)) ? service : enabled + ":" + service;
+        if (!enabled.contains(service) || installedUpdated) {
+            String next = enabled.contains(service) ? enabled :
+                ((enabled.isEmpty() || "null".equals(enabled)) ? service : enabled + ":" + service);
             taskAdb.shell(host, port, "su 0 settings put secure enabled_accessibility_services '" +
                 next + "' && settings put secure accessibility_enabled 1");
         }
