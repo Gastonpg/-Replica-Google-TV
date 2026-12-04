@@ -67,8 +67,9 @@ public class MainActivity extends Activity {
     private final ExecutorService keyboardIo = Executors.newSingleThreadExecutor();
     private final AtomicBoolean keyboardProbePending = new AtomicBoolean(false);
     private final AtomicBoolean keyboardDialogOpen = new AtomicBoolean(false);
-    private EditText remoteImeInput;
-    private String remoteImeLast = "";
+    private AlertDialog remoteKeyboardDialog;
+    private String previousTvIme = "";
+    private volatile boolean remoteImePrepared = false;
 
     interface Done { void accept(JSONObject response); }
     interface AdbWork { void run(String host, int port) throws Exception; }
@@ -85,6 +86,7 @@ public class MainActivity extends Activity {
     }
 
     private void showHome() {
+        restoreRemoteImeIfNeeded();
         remoteVisible = false;
         nativeMouseReady = false;
         mouseIo.execute(() -> adb.stopNativeMouse());
@@ -525,38 +527,8 @@ public class MainActivity extends Activity {
         tasks.setOnClickListener(v -> showTasksDialog());
         modeRow.addView(tasks, new LinearLayout.LayoutParams(0, dp(42), 1f));
         root.addView(modeRow);
-        // Campo puente invisible para invocar el IME nativo del teléfono.
-        remoteImeInput = new EditText(this);
-        remoteImeInput.setSingleLine(true);
-        remoteImeInput.setTextColor(Color.TRANSPARENT);
-        remoteImeInput.setBackgroundColor(Color.TRANSPARENT);
-        remoteImeInput.setAlpha(0.01f);
-        remoteImeInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
-            android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
-        remoteImeInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        root.addView(remoteImeInput, new LinearLayout.LayoutParams(1, 1));
-        // El texto se compone localmente en el POCO. Solo se transmite al confirmar
-        // con el tilde del teclado, en un único comando ADB (sin enviar letra por letra).
-        remoteImeLast = "";
-        // Conserva el seguimiento local del editor nativo. No transmite nada al TV
-        // mientras se escribe: el envío sigue ocurriendo únicamente al confirmar.
-        remoteImeInput.addTextChangedListener(new android.text.TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                remoteImeLast = s == null ? "" : s.toString();
-            }
-            public void afterTextChanged(android.text.Editable s) { }
-        });
-        remoteImeInput.setFocusable(true);
-        remoteImeInput.setFocusableInTouchMode(true);
-        remoteImeInput.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO ||
-                actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_SEARCH) {
-                sendRemoteImeText();
-                return true;
-            }
-            return false;
-        });
+        // El cuadro blanco de escritura se crea al detectar un campo de texto en el TV.
+        remoteKeyboardDialog = null;
 
         LinearLayout nav = new LinearLayout(this);
         nav.setGravity(Gravity.CENTER);
@@ -724,7 +696,7 @@ public class MainActivity extends Activity {
             try {
                 String state = taskAdb.shell(host, port, "su 0 dumpsys input_method");
                 if (remoteVisible && isRemoteTextEditorActive(state)) {
-                    runOnUiThread(this::showNativeRemoteKeyboard);
+                    ensureRemoteImeAndShowKeyboard(host, port);
                 }
             } catch (Exception ignored) {
                 // Algunos firmwares no publican el editor activo en dumpsys.
@@ -769,43 +741,125 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Instala una vez el IME auxiliar en el TV Box y lo activa para recibir texto instantáneo. */
+    private void ensureRemoteImeAndShowKeyboard(String host, int port) {
+        if (keyboardDialogOpen.get() || !remoteVisible) return;
+        try {
+            if (!remoteImePrepared) {
+                final String pkg = getPackageName();
+                final String service = pkg + "/.PgRemoteImeService";
+                String installed = taskAdb.shell(host, port, "su 0 pm path " + pkg);
+                if (installed == null || !installed.contains("package:")) {
+                    java.io.File apk = new java.io.File(getPackageCodePath());
+                    java.io.FileInputStream in = new java.io.FileInputStream(apk);
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[8192]; int n;
+                    while ((n = in.read(buffer)) > 0) bytes.write(buffer, 0, n);
+                    in.close();
+                    String encoded = android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+                    taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-ime.b64 /data/local/tmp/pgcontrol-ime.apk");
+                    for (int offset = 0; offset < encoded.length(); offset += 1600) {
+                        String part = encoded.substring(offset, Math.min(encoded.length(), offset + 1600));
+                        taskAdb.shell(host, port, "su 0 sh -c 'printf %s " + part + " >> /data/local/tmp/pgcontrol-ime.b64'");
+                    }
+                    taskAdb.shell(host, port, "su 0 sh -c 'base64 -d /data/local/tmp/pgcontrol-ime.b64 > /data/local/tmp/pgcontrol-ime.apk && chmod 644 /data/local/tmp/pgcontrol-ime.apk'");
+                    String install = taskAdb.shell(host, port, "su 0 pm install -r /data/local/tmp/pgcontrol-ime.apk");
+                    if (install == null || !install.contains("Success"))
+                        throw new Exception("No se pudo instalar el teclado auxiliar en el TV Box: " + install);
+                    taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-ime.b64 /data/local/tmp/pgcontrol-ime.apk");
+                }
+                String currentIme = taskAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
+                if (!currentIme.contains("PgRemoteImeService")) {
+                    if (!currentIme.isEmpty() && !"null".equals(currentIme)) {
+                        previousTvIme = currentIme;
+                        getPreferences(0).edit().putString("pg_previous_tv_ime", currentIme).apply();
+                    }
+                    taskAdb.shell(host, port, "su 0 sh -c 'ime enable " + service + " && ime set " + service + "'");
+                }
+                remoteImePrepared = true;
+            }
+            runOnUiThread(this::showNativeRemoteKeyboard);
+        } catch (Exception e) {
+            runOnUiThread(() -> {
+                if (remoteStatus != null)
+                    remoteStatus.setText("No se pudo preparar el teclado rápido: " + shortError(e));
+            });
+        }
+    }
+
+    /** Cuadro blanco visible en el POCO; el teclado nativo del celular escribe aquí. */
     private void showNativeRemoteKeyboard() {
-        if (!remoteVisible || isFinishing() || remoteImeInput == null ||
-            !keyboardDialogOpen.compareAndSet(false, true)) return;
-        remoteImeLast = "";
-        remoteImeInput.setText("");
-        remoteImeInput.requestFocus();
-        remoteImeInput.post(() -> {
+        if (!remoteVisible || isFinishing() || !keyboardDialogOpen.compareAndSet(false, true)) return;
+        EditText editor = new EditText(this);
+        editor.setTextColor(Color.BLACK);
+        editor.setHintTextColor(0xff777777);
+        editor.setHint("Escribí acá lo que querés enviar al TV…");
+        editor.setTextSize(17);
+        editor.setSingleLine(true);
+        editor.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
+            android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        editor.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        editor.setPadding(dp(14), dp(12), dp(14), dp(12));
+        editor.setBackground(round(Color.WHITE, 0xffd7dce3, 8));
+        LinearLayout content = column();
+        content.setPadding(dp(16), dp(12), dp(16), dp(8));
+        content.setBackgroundColor(Color.WHITE);
+        TextView label = text("ESCRIBIR EN EL TV BOX", 13, true, 0xff303846);
+        content.addView(label);
+        addGap(content, 8);
+        content.addView(editor, new LinearLayout.LayoutParams(-1, dp(54)));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setView(content)
+            .setNegativeButton("Cancelar", (d, w) -> keyboardDialogOpen.set(false))
+            .setPositiveButton("Enviar", (d, w) -> sendRemoteImeText(editor))
+            .create();
+        remoteKeyboardDialog = dialog;
+        dialog.setOnDismissListener(d -> keyboardDialogOpen.set(false));
+        dialog.show();
+        dialog.getWindow().setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE |
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        editor.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_SEARCH) {
+                sendRemoteImeText(editor);
+                return true;
+            }
+            return false;
+        });
+        editor.requestFocus();
+        editor.post(() -> {
             android.view.inputmethod.InputMethodManager imm =
                 (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showSoftInput(remoteImeInput,
+            if (imm != null) imm.showSoftInput(editor,
                 android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-            if (remoteStatus != null) remoteStatus.setText("Teclado del celular conectado al campo del TV Box.");
+            if (remoteStatus != null) remoteStatus.setText("Escribí en el cuadro blanco y confirmá para enviar al TV.");
         });
     }
 
-    /** Envía el contenido completo del teclado del POCO al campo enfocado del TV Box. */
-    private void sendRemoteImeText() {
-        final String value = remoteImeInput == null ? "" : remoteImeInput.getText().toString();
+    /** Envía todo el texto al IME del TV mediante un único commitText, sin input text por carácter. */
+    private void sendRemoteImeText(EditText editor) {
+        final String value = editor == null ? "" : editor.getText().toString();
+        if (value.isEmpty()) return;
         final String host = hostFromAddress();
         final int port = readAdbPort();
-        android.view.inputmethod.InputMethodManager imm =
-            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        if (imm != null && remoteImeInput != null)
-            imm.hideSoftInputFromWindow(remoteImeInput.getWindowToken(), 0);
+        if (remoteKeyboardDialog != null) {
+            try { remoteKeyboardDialog.dismiss(); } catch (Exception ignored) { }
+            remoteKeyboardDialog = null;
+        }
         keyboardDialogOpen.set(false);
-        remoteImeLast = "";
-        if (remoteImeInput != null) remoteImeInput.setText("");
-        if (value.isEmpty()) return;
         if (host == null || port < 1) {
             if (remoteStatus != null) remoteStatus.setText("No hay conexión ADB con el TV Box.");
             return;
         }
-        if (remoteStatus != null) remoteStatus.setText("Enviando texto completo…");
+        if (remoteStatus != null) remoteStatus.setText("Enviando texto…");
         keyboardIo.execute(() -> {
             try {
-                // Una sola operación para todo el texto: no se transmite cada pulsación.
-                taskAdb.inputText(host, port, value);
+                String encoded = android.util.Base64.encodeToString(
+                    value.getBytes("UTF-8"), android.util.Base64.NO_WRAP);
+                taskAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
+                    "/.PgRemoteImeReceiver -a " + getPackageName() +
+                    ".COMMIT_TEXT --es text_b64 " + encoded);
                 runOnUiThread(() -> {
                     if (remoteVisible && remoteStatus != null)
                         remoteStatus.setText("Texto enviado al TV Box.");
@@ -816,6 +870,21 @@ public class MainActivity extends Activity {
                         remoteStatus.setText("No se pudo enviar el texto: " + shortError(e));
                 });
             }
+        });
+    }
+
+    private void restoreRemoteImeIfNeeded() {
+        final String previous = getPreferences(0).getString("pg_previous_tv_ime", "");
+        if (previous == null || previous.isEmpty()) return;
+        final String host = hostFromAddress();
+        final int port = readAdbPort();
+        if (host == null || port < 1) return;
+        keyboardIo.execute(() -> {
+            try {
+                taskAdb.shell(host, port, "su 0 ime set " + previous);
+                getPreferences(0).edit().remove("pg_previous_tv_ime").apply();
+                remoteImePrepared = false;
+            } catch (Exception ignored) { }
         });
     }
 
