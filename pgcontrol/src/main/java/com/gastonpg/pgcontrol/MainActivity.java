@@ -876,9 +876,14 @@ public class MainActivity extends Activity {
     private void restoreRemoteImeIfNeeded() {
         final String previous = getPreferences(0).getString("pg_previous_tv_ime", "");
         if (previous == null || previous.isEmpty()) return;
-        final String host = hostFromAddress();
-        final int port = readAdbPort();
-        if (host == null || port < 1) return;
+        String savedAddress = getPreferences(0).getString("address", "");
+        final String host;
+        try { host = new URL(savedAddress).getHost(); }
+        catch (Exception invalid) { return; }
+        final int port;
+        try { port = Integer.parseInt(getPreferences(0).getString("adbPort", "3222")); }
+        catch (Exception invalid) { return; }
+        if (host == null || host.isEmpty() || port < 1) return;
         keyboardIo.execute(() -> {
             try {
                 taskAdb.shell(host, port, "su 0 ime set " + previous);
