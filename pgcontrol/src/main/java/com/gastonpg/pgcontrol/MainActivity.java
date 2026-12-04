@@ -801,7 +801,7 @@ public class MainActivity extends Activity {
     /** Instala/actualiza el compañero en el TV y habilita su servicio de accesibilidad sin cambiar el IME. */
     private void prepareRemoteTextService(String host, int port) throws Exception {
         final String pkg = getPackageName();
-        final String service = pkg + "/.PgTextAccessibilityService";
+        final String service = pkg + "/com.gastonpg.pgcontrol.PgTextAccessibilityService";
         String version = keyboardSetupAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
         boolean installedUpdated = false;
         if (version == null || !version.contains("versionCode=3")) {
@@ -918,7 +918,7 @@ public class MainActivity extends Activity {
                     remoteTextServicePrepared = true;
                 }
                 String result = keyboardAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
-                    "/.PgTextReceiver -a " + getPackageName() +
+                    "/com.gastonpg.pgcontrol.PgTextReceiver -a " + getPackageName() +
                     ".COMMIT_TEXT --es text_b64 " + encoded);
                 if (result == null || !result.contains("result=1"))
                     throw new Exception("El TV no confirmó que el campo recibiera el texto: " + result);
