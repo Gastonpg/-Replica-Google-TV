@@ -714,8 +714,8 @@ public class MainActivity extends Activity {
             p.setTextSize(size);
             c.drawText(s, cx - p.measureText(s) / 2f, baseline, p);
         }
-        // Draw the actual cinematic artwork through a rounded clip. The source bitmap is
-        // downsampled in refreshBlurredHero(), so this remains compatible with Android 9/Mali-450.
+        // Glass samples the artwork behind it, then adds a refracted edge band,
+        // a 40% theme veil, directional rim light and a soft lower shadow.
         private void drawGlassBackdrop(float l, float t, float r, float b, float radius) {
             if (blurredHeroBackdrop == null || blurredHeroBackdrop.isRecycled()) return;
             c.save();
@@ -723,42 +723,80 @@ public class MainActivity extends Activity {
             clip.addRoundRect(l, t, r, b, radius, radius, Path.Direction.CW);
             c.clipPath(clip);
             drawCenterCrop(blurredHeroBackdrop, new RectF(0, 0, 1920, 1080));
+
+            // Simulated lens displacement along the perimeter. This is the API-28
+            // software equivalent of BitChord's backdrop lens pass.
+            c.save();
+            Path band = new Path();
+            band.addRoundRect(l, t, r, b, radius, radius, Path.Direction.CW);
+            Path inner = new Path();
+            float inset = Math.max(5f, Math.min(11f, radius * 0.22f));
+            inner.addRoundRect(l + inset, t + inset, r - inset, b - inset,
+                Math.max(1f, radius - inset), Math.max(1f, radius - inset), Path.Direction.CW);
+            band.op(inner, Path.Op.DIFFERENCE);
+            c.clipPath(band);
+            drawCenterCrop(blurredHeroBackdrop, new RectF(-7f, -4f, 1927f, 1084f));
             reset();
-            p.setColor(0x22FFFFFF);
+            p.setColor(0x24FFFFFF);
             c.drawRoundRect(l, t, r, b, radius, radius, p);
             reset();
+            c.restore();
             c.restore();
         }
 
         private void glass(float l, float t, float r, float b, float radius, boolean active) {
             if (!liquidGlassEnabled) return;
+            // Floating shadow, kept separate from the artwork and cheap on Mali-450.
             reset();
+            p.setColor(0x55000000);
+            c.drawRoundRect(l + 1f, t + 5f, r + 1f, b + 5f, radius, radius, p);
             drawGlassBackdrop(l, t, r, b, radius);
-            // A neutral veil preserves legibility without tinting the sampled backdrop.
-            p.setShader(new LinearGradient(l, t, l, b,
-                new int[]{active ? 0x35FFFFFF : 0x20FFFFFF, 0x0CFFFFFF, 0x18050912},
-                null, Shader.TileMode.CLAMP));
-            c.drawRoundRect(l, t, r, b, radius, radius, p);
-            p.setShader(null);
 
-            if (active) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(4f);
-                p.setColor(0x66FFFFFF);
-                c.drawRoundRect(l, t, r, b, radius, radius, p);
-                p.setStrokeWidth(1.2f);
-                p.setColor(0xCCFFFFFF);
-                c.drawRoundRect(l + 1, t + 1, r - 1, b - 1, Math.max(2, radius - 1), Math.max(2, radius - 1), p);
-            } else {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(1f);
-                p.setColor(0x66FFFFFF);
-                c.drawRoundRect(l, t, r, b, radius, radius, p);
-            }
+            int surfaceTint = 0x66121212;
+            int themeLuma = (Color.red(themeColor) * 299 + Color.green(themeColor) * 587
+                + Color.blue(themeColor) * 114) / 1000;
+            if (themeLuma > 150) surfaceTint = 0x66FAFAFA;
             reset();
-            p.setShader(new LinearGradient(l, t, l, t + Math.max(8, radius),
-                new int[]{0x24FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
-            c.drawRoundRect(l + 2, t + 2, r - 2, Math.min(b - 2, t + radius), radius, radius, p);
+            p.setColor(surfaceTint);
+            c.drawRoundRect(l, t, r, b, radius, radius, p);
+
+            // Broad directional reflection, like the light-catching face of real glass.
+            reset();
+            p.setShader(new LinearGradient(l, t, r, b,
+                new int[]{active ? 0x55FFFFFF : 0x42FFFFFF, 0x12FFFFFF, 0x06000000},
+                new float[]{0f, 0.42f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRoundRect(l + 1, t + 1, r - 1, b - 1, radius, radius, p);
+            reset();
+            p.setShader(new LinearGradient(l, t, l, b,
+                new int[]{0x30FFFFFF, 0x04FFFFFF, 0x22000000},
+                new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRoundRect(l + 2, t + 2, r - 2, b - 2, radius, radius, p);
+
+            // A narrow bright upper rim, a cool refracted edge and a darker inner lip.
+            reset();
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(active ? 5f : 3f);
+            p.setColor(active ? 0x35FFFFFF : 0x22FFFFFF);
+            c.drawRoundRect(l + 1, t + 1, r - 1, b - 1, radius, radius, p);
+            reset();
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1.5f);
+            p.setShader(new LinearGradient(l, t, r, b,
+                new int[]{0xE6FFFFFF, 0x6689BFFF, 0x22FFFFFF, 0x774B607D},
+                null, Shader.TileMode.CLAMP));
+            c.drawRoundRect(l + 1, t + 1, r - 1, b - 1, Math.max(2, radius - 1), Math.max(2, radius - 1), p);
+            reset();
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1f);
+            p.setColor(0x443D526E);
+            c.drawRoundRect(l + 3, t + 3, r - 3, b - 3, Math.max(2, radius - 3), Math.max(2, radius - 3), p);
+
+            // Specular highlight band concentrated on the upper-left edge.
+            reset();
+            p.setShader(new LinearGradient(l, t, l + (r - l) * 0.62f, t + (b - t) * 0.78f,
+                new int[]{0x44FFFFFF, 0x16FFFFFF, 0x00FFFFFF},
+                new float[]{0f, 0.36f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRoundRect(l + 3, t + 2, r - 3, t + Math.max(12f, radius * 1.15f), radius, radius, p);
             reset();
         }
 
@@ -1478,17 +1516,52 @@ public class MainActivity extends Activity {
             }, "PG-TMDB").start();
         }
 
+        // Small software blur for Android 9 TV boxes. The low-resolution pass keeps
+        // the cost tiny while producing an actual frosted backdrop instead of simple scaling.
+        private Bitmap makeGlassBlur(Bitmap source) {
+            int w = Math.max(1, source.getWidth() / 28);
+            int h = Math.max(1, source.getHeight() / 28);
+            Bitmap tiny = Bitmap.createScaledBitmap(source, w, h, true);
+            int[] input = new int[w * h];
+            int[] horizontal = new int[w * h];
+            int[] output = new int[w * h];
+            tiny.getPixels(input, 0, w, 0, 0, w, h);
+            int radius = 2;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int aa=0, rr=0, gg=0, bb=0, count=0;
+                    for (int k=-radius; k<=radius; k++) {
+                        int xx=Math.max(0, Math.min(w-1, x+k));
+                        int color=input[y*w+xx];
+                        aa+=(color>>>24)&255; rr+=(color>>>16)&255;
+                        gg+=(color>>>8)&255; bb+=color&255; count++;
+                    }
+                    horizontal[y*w+x]=((aa/count)<<24)|((rr/count)<<16)|((gg/count)<<8)|(bb/count);
+                }
+            }
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int aa=0, rr=0, gg=0, bb=0, count=0;
+                    for (int k=-radius; k<=radius; k++) {
+                        int yy=Math.max(0, Math.min(h-1, y+k));
+                        int color=horizontal[yy*w+x];
+                        aa+=(color>>>24)&255; rr+=(color>>>16)&255;
+                        gg+=(color>>>8)&255; bb+=color&255; count++;
+                    }
+                    output[y*w+x]=((aa/count)<<24)|((rr/count)<<16)|((gg/count)<<8)|(bb/count);
+                }
+            }
+            Bitmap result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            result.setPixels(output,0,w,0,0,w,h);
+            if (!tiny.isRecycled()) tiny.recycle();
+            return result;
+        }
+
         private void refreshBlurredHero() {
             if (blurredHeroBackdrop != null && !blurredHeroBackdrop.isRecycled()) blurredHeroBackdrop.recycle();
             blurredHeroBackdrop = null;
             if (heroBackdrop == null || heroBackdrop.isRecycled()) return;
-            // Downsample heavily, then enlarge with filtering: a lightweight frosted-glass blur
-            // that also works on older Android TV boxes without RenderEffect (Android 12+).
-            int w = Math.max(1, heroBackdrop.getWidth() / 28);
-            int h = Math.max(1, heroBackdrop.getHeight() / 28);
-            Bitmap tiny = Bitmap.createScaledBitmap(heroBackdrop, w, h, true);
-            blurredHeroBackdrop = Bitmap.createScaledBitmap(tiny, w, h, true);
-            if (tiny != blurredHeroBackdrop && !tiny.isRecycled()) tiny.recycle();
+            blurredHeroBackdrop = makeGlassBlur(heroBackdrop);
         }
 
         private void drawCenterCrop(Bitmap bitmap, RectF destination) {
