@@ -201,9 +201,18 @@ public final class AdbBridge {
     /** Type text into the currently focused TV input field without disturbing the uinput mouse stream. */
     public synchronized void inputText(String host, int port, String value) throws Exception {
         if (value == null || value.isEmpty()) return;
-        String encoded = value.replace(" ", "%s");
+        // Android's "input text" understands %s as a space. Remove control
+        // characters that would otherwise split the shell command or submit
+        // an unintended key event.
+        String clean = value.replace("\\r", " ").replace("\\n", " ")
+            .replace("\\t", " ");
+        String encoded = clean.replace(" ", "%s");
+        // Keep the complete text as one POSIX shell argument, including quotes.
         String quoted = "'" + encoded.replace("'", "'\\''") + "'";
-        shell(host, port, "su 0 input text " + quoted);
+        String result = shell(host, port, "su 0 input text " + quoted + " && echo PG_INPUT_TEXT_OK");
+        if (result == null || !result.contains("PG_INPUT_TEXT_OK")) {
+            throw new IOException("Android no confirmó la escritura del texto.");
+        }
     }
 
     public synchronized void key(String host, int port, int keyCode) throws Exception {
