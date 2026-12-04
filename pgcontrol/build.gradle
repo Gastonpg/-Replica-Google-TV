@@ -7,8 +7,8 @@ android {
         applicationId 'com.gastonpg.pgcontrol.dev'
         minSdk 23
         targetSdk 28
-        versionCode 6
-        versionName '2.5.0'
+        versionCode 7
+        versionName '2.5.1'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
