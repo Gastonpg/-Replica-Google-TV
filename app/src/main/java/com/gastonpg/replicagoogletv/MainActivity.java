@@ -741,7 +741,7 @@ public class MainActivity extends Activity {
             c.clipPath(band);
             drawCenterCrop(blurredHeroBackdrop, new RectF(-7f, -4f, 1927f, 1084f));
             reset();
-            p.setColor(0x24FFFFFF);
+            p.setColor(0x16FFFFFF);
             c.drawRoundRect(l, t, r, b, radius, radius, p);
             reset();
             c.restore();
@@ -756,10 +756,10 @@ public class MainActivity extends Activity {
             c.drawRoundRect(l + 1f, t + 5f, r + 1f, b + 5f, radius, radius, p);
             drawGlassBackdrop(l, t, r, b, radius);
 
-            int surfaceTint = 0x66121212;
+            int surfaceTint = 0x4A121212;
             int themeLuma = (Color.red(themeColor) * 299 + Color.green(themeColor) * 587
                 + Color.blue(themeColor) * 114) / 1000;
-            if (themeLuma > 150) surfaceTint = 0x66FAFAFA;
+            if (themeLuma > 150) surfaceTint = 0x4AFAFAFA;
             reset();
             p.setColor(surfaceTint);
             c.drawRoundRect(l, t, r, b, radius, radius, p);
@@ -1520,17 +1520,17 @@ public class MainActivity extends Activity {
             }, "PG-TMDB").start();
         }
 
-        // Small software blur for Android 9 TV boxes. The low-resolution pass keeps
-        // the cost tiny while producing an actual frosted backdrop instead of simple scaling.
+        // Cached low-resolution backdrop blur for Android 9 TV boxes. Slightly higher
+        // sampling detail and a wider kernel make the image softer without a per-frame cost.
         private Bitmap makeGlassBlur(Bitmap source) {
-            int w = Math.max(1, source.getWidth() / 28);
-            int h = Math.max(1, source.getHeight() / 28);
+            int w = Math.max(1, source.getWidth() / 20);
+            int h = Math.max(1, source.getHeight() / 20);
             Bitmap tiny = Bitmap.createScaledBitmap(source, w, h, true);
             int[] input = new int[w * h];
             int[] horizontal = new int[w * h];
             int[] output = new int[w * h];
             tiny.getPixels(input, 0, w, 0, 0, w, h);
-            int radius = 2;
+            int radius = 3;
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
                     int aa=0, rr=0, gg=0, bb=0, count=0;
