@@ -345,6 +345,18 @@ public class MainActivity extends Activity {
         panel.addView(connectControl, new android.widget.LinearLayout.LayoutParams(-1, -2));
         connectControl.setOnClickListener(v -> showPgControlConnection());
 
+        Button glassToggle = new Button(this);
+        glassToggle.setAllCaps(false);
+        final boolean[] glassState = {prefs.getBoolean("liquid_glass_enabled", true)};
+        glassToggle.setText(glassState[0] ? "Liquid Glass: Activado" : "Liquid Glass: Desactivado");
+        panel.addView(glassToggle, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        glassToggle.setOnClickListener(v -> {
+            glassState[0] = !glassState[0];
+            prefs.edit().putBoolean("liquid_glass_enabled", glassState[0]).apply();
+            glassToggle.setText(glassState[0] ? "Liquid Glass: Activado" : "Liquid Glass: Desactivado");
+            if (home != null) home.setLiquidGlassEnabled(glassState[0]);
+        });
+
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Configuración de TV Launcher PG")
             .setMessage("Conectá varias fuentes para darle más variedad al catálogo. Las claves se guardan en este dispositivo.")
             .setView(panel)
@@ -466,6 +478,7 @@ public class MainActivity extends Activity {
     static class TVHome extends View {
         private final Activity a;
         private int themeColor;
+        private boolean liquidGlassEnabled;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private Canvas c;
         private Bitmap profileBitmap;
@@ -580,7 +593,9 @@ public class MainActivity extends Activity {
         TVHome(Activity activity) {
             super(activity);
             a = activity;
-            themeColor = a.getSharedPreferences(PREFS, MODE_PRIVATE).getInt("launcher_theme_color", 0xFF263B59);
+            android.content.SharedPreferences launcherPrefs = a.getSharedPreferences(PREFS, MODE_PRIVATE);
+            themeColor = launcherPrefs.getInt("launcher_theme_color", 0xFF263B59);
+            liquidGlassEnabled = launcherPrefs.getBoolean("liquid_glass_enabled", true);
             setFocusable(true);
             setFocusableInTouchMode(true);
             setLongClickable(true);
@@ -603,6 +618,7 @@ public class MainActivity extends Activity {
         }
 
         void setThemeColor(int color) { themeColor = color; invalidate(); }
+        void setLiquidGlassEnabled(boolean enabled) { liquidGlassEnabled = enabled; invalidate(); }
 
         void requestProfileImage() { ((MainActivity)a).chooseProfileImage(); }
 
@@ -683,6 +699,7 @@ public class MainActivity extends Activity {
         }
 
         private void glass(float l, float t, float r, float b, float radius, boolean active) {
+            if (!liquidGlassEnabled) return;
             reset();
             drawGlassBackdrop(l, t, r, b, radius);
             // A neutral veil preserves legibility without tinting the sampled backdrop.
@@ -905,7 +922,6 @@ public class MainActivity extends Activity {
                     c.drawRoundRect(x, 560, x + w, 560 + (active ? 188 : 180), active ? 20 : 18, active ? 20 : 18, p);
                     reset();
                 }
-                if (active) glass(x, 560, x + w, 748, 20, true);
             }
 
             // Installed applications are discovered from Android, not hard-coded.
@@ -986,7 +1002,6 @@ public class MainActivity extends Activity {
                     p.setColor("outline".equals(style) ? 0xFFE4F2FF : 0x668DDCFF);
                     c.drawRoundRect(x, appY, x + appCardW, appY + appH, radius, radius, p);
                     reset();
-                    if (active) glass(x - 2, appY - 2, x + appCardW + 2, appY + appH + 2, radius + 1, true);
                 }
     
             } else if ("grid".equals(appLayout)) {
@@ -1681,7 +1696,6 @@ public class MainActivity extends Activity {
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth("minimal".equals(style) ? 0.7f : 1.2f);
             p.setColor("outline".equals(style) ? 0xFFE4F2FF : 0x668DDCFF);
             c.drawRoundRect(x, y, x + width, y + height, radius, radius, p); reset();
-            if (focused == 100 + index) glass(x-2,y-2,x+width+2,y+height+2,radius+1,true);
         }
 
         private Bitmap loadAppBanner(ResolveInfo info) {
