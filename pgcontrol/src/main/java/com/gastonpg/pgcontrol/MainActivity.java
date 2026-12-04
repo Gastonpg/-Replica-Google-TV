@@ -739,22 +739,17 @@ public class MainActivity extends Activity {
         String view = served.group(1).trim();
         if (view.equals("null") || view.equals("none")) return false;
 
-        Matcher connection = Pattern.compile(
-            "mservedinputconnection(?:wrapper)?\\s*=\\s*([^\\r\\n]+)"
-        ).matcher(lower);
-        if (!connection.find()) return false;
-        String connectionState = connection.group(1);
-        if (connectionState.contains("connection=null") ||
-            connectionState.equals("null") || connectionState.equals("none")) return false;
-
-        int attributesStart = lower.indexOf("mcurrenttextboxattribute:");
-        if (attributesStart < 0) return false;
-        int attributesEnd = lower.indexOf("mcompletions", attributesStart);
-        String attributes = attributesEnd > attributesStart
-            ? lower.substring(attributesStart, attributesEnd)
-            : lower.substring(attributesStart);
-        Matcher inputType = Pattern.compile("inputtype\\s*=\\s*0x([0-9a-f]+)").matcher(attributes);
-        if (!inputType.find()) return false;
+        // Android TV firmwares vary widely in dumpsys formatting. The served view
+        // is the reliable signal; don't require an InputConnection wrapper field,
+        // which is absent on several Android 9/10 vendor builds.
+        Matcher inputType = Pattern.compile("inputtype\\s*=\\s*0x([0-9a-f]+)").matcher(lower);
+        if (!inputType.find()) {
+            // Some vendors print the same field with spaces or decimal notation.
+            Matcher decimalType = Pattern.compile("inputtype\\s*=\\s*(\\d+)").matcher(lower);
+            if (!decimalType.find()) return false;
+            try { return Long.parseLong(decimalType.group(1)) != 0L; }
+            catch (NumberFormatException ignored) { return false; }
+        }
         try {
             return Long.parseLong(inputType.group(1), 16) != 0L;
         } catch (NumberFormatException ignored) {
@@ -762,28 +757,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** El servicio compañero del TV inserta el texto en el campo enfocado con ACTION_SET_TEXT. */
+    /** El cuadro del POCO se abre al instante; la preparación del TV nunca bloquea su aparición. */
     private void ensureRemoteImeAndShowKeyboard(String host, int port) {
         if (keyboardDialogOpen.get() || !remoteVisible) return;
-        if (!remoteTextServicePrepared) {
-            runOnUiThread(() -> {
-                if (remoteStatus != null) remoteStatus.setText("Preparando entrada rápida…");
-            });
-            keyboardIo.execute(() -> {
-                try {
-                    prepareRemoteTextService(host, port);
-                    remoteTextServicePrepared = true;
-                    if (remoteVisible) runOnUiThread(this::showNativeRemoteKeyboard);
-                } catch (Exception e) {
-                    runOnUiThread(() -> {
-                        if (remoteStatus != null)
-                            remoteStatus.setText("No se pudo activar la entrada rápida: " + shortError(e));
-                    });
-                }
-            });
-            return;
-        }
         runOnUiThread(this::showNativeRemoteKeyboard);
+        if (remoteTextServicePrepared) return;
+        keyboardIo.execute(() -> {
+            try {
+                prepareRemoteTextService(host, port);
+                remoteTextServicePrepared = true;
+                runOnUiThread(() -> {
+                    if (remoteVisible && remoteStatus != null && !keyboardDialogOpen.get())
+                        remoteStatus.setText("Entrada rápida lista.");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (remoteVisible && remoteStatus != null)
+                        remoteStatus.setText("El cuadro abre, pero falta preparar el envío: " + shortError(e));
+                });
+            }
+        });
     }
 
     /** Instala/actualiza el compañero en el TV y habilita su servicio de accesibilidad sin cambiar el IME. */
