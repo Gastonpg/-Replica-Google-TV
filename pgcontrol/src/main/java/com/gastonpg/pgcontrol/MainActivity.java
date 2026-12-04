@@ -758,7 +758,7 @@ public class MainActivity extends Activity {
         // No dependemos del nombre de clase: algunos TV Box ofuscan EditText
         // (por ejemplo androidx.appcompat.widget.m) pero conservan el ID y
         // los atributos reales del campo en InputMethodManager.
-        Matcher served = Pattern.compile("mservedview\\s*=\\s*([^\\r\\n]+)").matcher(lower);
+        Matcher served = Pattern.compile("mservedview\\s*=\\s*([^\\r\n]+)").matcher(lower);
         if (!served.find()) return false;
         String view = served.group(1).trim();
         if (view.equals("null") || view.equals("none")) return false;
@@ -848,7 +848,7 @@ public class MainActivity extends Activity {
                             final String message = line;
                             if (message.startsWith("FOCUS")) {
                                 main.post(() -> showNativeRemoteKeyboard());
-                            } else if (message.startsWith("ACK\\t")) {
+                            } else if (message.startsWith("ACK\t")) {
                                 final boolean ok = message.endsWith("1");
                                 main.post(() -> {
                                     if (remoteVisible && remoteStatus != null)
@@ -880,7 +880,7 @@ public class MainActivity extends Activity {
                     throw new Exception("El canal Wi-Fi con el TV todavía no está conectado.");
                 String encoded = android.util.Base64.encodeToString(value.getBytes("UTF-8"), android.util.Base64.NO_WRAP);
                 synchronized (writer) {
-                    writer.write("TEXT\\t" + encoded + "\\n");
+                    writer.write("TEXT\t" + encoded + "\n");
                     writer.flush();
                 }
             } catch (Exception e) {
@@ -1196,7 +1196,7 @@ public class MainActivity extends Activity {
     private List<TaskEntry> parseTasks(String dump) {
         List<TaskEntry> tasks = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        Pattern pattern = Pattern.compile("(?m)^\\s*\\* Recent #\\d+: (?:TaskRecord|Task)\\{[^\\n]*?#(\\d+)[^\\n]*?\\bA=([^\\s}]+)");
+        Pattern pattern = Pattern.compile("(?m)^\\s*\\* Recent #\\d+: (?:TaskRecord|Task)\\{[^\n]*?#(\\d+)[^\n]*?\\bA=([^\\s}]+)");
         Matcher matcher = pattern.matcher(dump);
         while (matcher.find() && tasks.size() < 40) {
             try {
@@ -1212,7 +1212,7 @@ public class MainActivity extends Activity {
         }
         // Fallback for Android builds that print task components instead of A=package.
         if (tasks.isEmpty()) {
-            Pattern componentPattern = Pattern.compile("(?m)^\\s*\\* Recent #\\d+: (?:TaskRecord|Task)\\{[^\\n]*?#(\\d+)[^\\n]*?([A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+)/[^\\s}]+");
+            Pattern componentPattern = Pattern.compile("(?m)^\\s*\\* Recent #\\d+: (?:TaskRecord|Task)\\{[^\n]*?#(\\d+)[^\n]*?([A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+)/[^\\s}]+");
             Matcher componentMatcher = componentPattern.matcher(dump);
             while (componentMatcher.find() && tasks.size() < 40) {
                 try {
@@ -1321,13 +1321,13 @@ public class MainActivity extends Activity {
     }
 
     private int[] parseMusicVolume(String output) throws Exception {
-        Matcher blockMatcher = Pattern.compile("(?s)- STREAM_MUSIC:(.*?)(?=\\n\\s*- STREAM_|\\z)").matcher(output);
+        Matcher blockMatcher = Pattern.compile("(?s)- STREAM_MUSIC:(.*?)(?=\n\\s*- STREAM_|\\z)").matcher(output);
         if (!blockMatcher.find()) throw new Exception("No se encontró STREAM_MUSIC.");
         String block = blockMatcher.group(1);
         Matcher minMatcher = Pattern.compile("(?m)Min:\\s*(\\d+)").matcher(block);
         Matcher maxMatcher = Pattern.compile("(?m)Max:\\s*(\\d+)").matcher(block);
-        Matcher devicesMatcher = Pattern.compile("(?m)Devices:\\s*([^\\r\\n]+)").matcher(block);
-        Matcher currentLine = Pattern.compile("(?m)Current:\\s*([^\\r\\n]+)").matcher(block);
+        Matcher devicesMatcher = Pattern.compile("(?m)Devices:\\s*([^\\r\n]+)").matcher(block);
+        Matcher currentLine = Pattern.compile("(?m)Current:\\s*([^\\r\n]+)").matcher(block);
         if (!minMatcher.find() || !maxMatcher.find() || !devicesMatcher.find() || !currentLine.find())
             throw new Exception("No se pudo interpretar el volumen HDMI.");
         int min = Integer.parseInt(minMatcher.group(1));
