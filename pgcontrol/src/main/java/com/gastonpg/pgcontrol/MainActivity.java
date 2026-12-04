@@ -63,10 +63,15 @@ public class MainActivity extends Activity {
     private TextView volumeValue;
     private int volumeMin = 0, volumeMax = 25, volumeCurrent = 0;
     private final ExecutorService volumeIo = Executors.newSingleThreadExecutor();
-    // Remote keyboard work uses the task ADB channel, never the persistent uinput mouse channel.
+    // Setup/install, focus detection and text delivery have independent queues and ADB sockets.
+    // A slow TV-side install must never block the POCO keyboard or the Send command.
+    private final ExecutorService keyboardSetupIo = Executors.newSingleThreadExecutor();
     private final ExecutorService keyboardIo = Executors.newSingleThreadExecutor();
     private final AtomicBoolean keyboardProbePending = new AtomicBoolean(false);
+    private final AtomicBoolean keyboardSetupPending = new AtomicBoolean(false);
     private final AtomicBoolean keyboardDialogOpen = new AtomicBoolean(false);
+    private AdbBridge keyboardSetupAdb;
+    private AdbBridge keyboardAdb;
     private AlertDialog remoteKeyboardDialog;
     private volatile boolean remoteTextServicePrepared = false;
 
@@ -81,6 +86,8 @@ public class MainActivity extends Activity {
         adb = new AdbBridge(this);
         previewAdb = new AdbBridge(this);
         taskAdb = new AdbBridge(this);
+        keyboardSetupAdb = new AdbBridge(this);
+        keyboardAdb = new AdbBridge(this);
         showHome();
     }
 
@@ -573,23 +580,7 @@ public class MainActivity extends Activity {
         // nunca al tocar el campo: así el cuadro blanco aparece sin espera.
         final String textHost = hostFromAddress();
         final int textPort = readAdbPort();
-        if (textHost != null && textPort > 0) {
-            keyboardIo.execute(() -> {
-                try {
-                    prepareRemoteTextService(textHost, textPort);
-                    remoteTextServicePrepared = true;
-                    runOnUiThread(() -> {
-                        if (remoteVisible && remoteStatus != null)
-                            remoteStatus.setText("Control directo · entrada de texto rápida lista");
-                    });
-                } catch (Exception e) {
-                    runOnUiThread(() -> {
-                        if (remoteVisible && remoteStatus != null)
-                            remoteStatus.setText("Entrada de texto: " + shortError(e));
-                    });
-                }
-            });
-        }
+        if (textHost != null && textPort > 0) scheduleRemoteTextPreparation(textHost, textPort);
     }
 
     private final AtomicBoolean mouseMoveRunning = new AtomicBoolean(false);
@@ -714,15 +705,37 @@ public class MainActivity extends Activity {
             return;
         }
         keyboardIo.execute(() -> {
+            boolean found = false;
             try {
-                String state = taskAdb.shell(host, port, "su 0 dumpsys input_method");
-                if (remoteVisible && isRemoteTextEditorActive(state)) {
-                    ensureRemoteImeAndShowKeyboard(host, port);
-                }
+                String state = keyboardAdb.shell(host, port, "su 0 dumpsys input_method");
+                found = remoteVisible && isRemoteTextEditorActive(state);
+                if (found) ensureRemoteImeAndShowKeyboard(host, port);
             } catch (Exception ignored) {
-                // Algunos firmwares no publican el editor activo en dumpsys.
+                // Some vendor firmwares publish incomplete InputMethodManager state.
             } finally {
                 keyboardProbePending.set(false);
+                if (!found && remoteVisible)
+                    main.postDelayed(() -> probeRemoteTextFieldRetry(1), 220);
+            }
+        });
+    }
+
+    private void probeRemoteTextFieldRetry(int attempt) {
+        if (attempt > 2 || !remoteVisible || keyboardDialogOpen.get()) return;
+        final String host = hostFromAddress();
+        final int port = readAdbPort();
+        if (host == null || port < 1 || !keyboardProbePending.compareAndSet(false, true)) return;
+        keyboardIo.execute(() -> {
+            boolean found = false;
+            try {
+                String state = keyboardAdb.shell(host, port, "su 0 dumpsys input_method");
+                found = remoteVisible && isRemoteTextEditorActive(state);
+                if (found) ensureRemoteImeAndShowKeyboard(host, port);
+            } catch (Exception ignored) { }
+            finally {
+                keyboardProbePending.set(false);
+                if (!found && remoteVisible && attempt < 2)
+                    main.postDelayed(() -> probeRemoteTextFieldRetry(attempt + 1), 260);
             }
         });
     }
@@ -761,20 +774,26 @@ public class MainActivity extends Activity {
     private void ensureRemoteImeAndShowKeyboard(String host, int port) {
         if (keyboardDialogOpen.get() || !remoteVisible) return;
         runOnUiThread(this::showNativeRemoteKeyboard);
-        if (remoteTextServicePrepared) return;
-        keyboardIo.execute(() -> {
+        scheduleRemoteTextPreparation(host, port);
+    }
+
+    private void scheduleRemoteTextPreparation(String host, int port) {
+        if (remoteTextServicePrepared || !keyboardSetupPending.compareAndSet(false, true)) return;
+        keyboardSetupIo.execute(() -> {
             try {
                 prepareRemoteTextService(host, port);
                 remoteTextServicePrepared = true;
                 runOnUiThread(() -> {
-                    if (remoteVisible && remoteStatus != null && !keyboardDialogOpen.get())
+                    if (remoteVisible && remoteStatus != null)
                         remoteStatus.setText("Entrada rápida lista.");
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (remoteVisible && remoteStatus != null)
-                        remoteStatus.setText("El cuadro abre, pero falta preparar el envío: " + shortError(e));
+                        remoteStatus.setText("Preparación de texto: " + shortError(e));
                 });
+            } finally {
+                keyboardSetupPending.set(false);
             }
         });
     }
@@ -783,7 +802,7 @@ public class MainActivity extends Activity {
     private void prepareRemoteTextService(String host, int port) throws Exception {
         final String pkg = getPackageName();
         final String service = pkg + "/.PgTextAccessibilityService";
-        String version = taskAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
+        String version = keyboardSetupAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
         boolean installedUpdated = false;
         if (version == null || !version.contains("versionCode=3")) {
             java.io.FileInputStream in = new java.io.FileInputStream(getPackageCodePath());
@@ -792,34 +811,34 @@ public class MainActivity extends Activity {
             while ((n = in.read(buffer)) > 0) bytes.write(buffer, 0, n);
             in.close();
             String encoded = android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
-            taskAdb.shell(host, port,
+            keyboardSetupAdb.shell(host, port,
                 "su 0 sh -c 'echo " + encoded +
                 " | base64 -d > /data/local/tmp/pgcontrol-text.apk && chmod 644 /data/local/tmp/pgcontrol-text.apk'");
-            String install = taskAdb.shell(host, port, "su 0 pm install -r /data/local/tmp/pgcontrol-text.apk");
+            String install = keyboardSetupAdb.shell(host, port, "su 0 pm install -r /data/local/tmp/pgcontrol-text.apk");
             // GitHub runners can generate a fresh debug certificate per build. If Android
             // rejects the update signature, replace only the TV-side companion package.
             if (install == null || !install.contains("Success")) {
-                taskAdb.shell(host, port, "su 0 pm uninstall " + pkg);
-                install = taskAdb.shell(host, port, "su 0 pm install /data/local/tmp/pgcontrol-text.apk");
+                keyboardSetupAdb.shell(host, port, "su 0 pm uninstall " + pkg);
+                install = keyboardSetupAdb.shell(host, port, "su 0 pm install /data/local/tmp/pgcontrol-text.apk");
             }
             if (install == null || !install.contains("Success"))
                 throw new Exception("No se pudo instalar el compañero del TV: " + install);
-            taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-text.apk");
+            keyboardSetupAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-text.apk");
             installedUpdated = true;
         }
-        String enabled = taskAdb.shell(host, port, "su 0 settings get secure enabled_accessibility_services").trim();
+        String enabled = keyboardSetupAdb.shell(host, port, "su 0 settings get secure enabled_accessibility_services").trim();
         if (!enabled.contains(service) || installedUpdated) {
             String next = enabled.contains(service) ? enabled :
                 ((enabled.isEmpty() || "null".equals(enabled)) ? service : enabled + ":" + service);
-            taskAdb.shell(host, port, "su 0 settings put secure enabled_accessibility_services '" +
+            keyboardSetupAdb.shell(host, port, "su 0 settings put secure enabled_accessibility_services '" +
                 next + "' && settings put secure accessibility_enabled 1");
         }
         // Recover the stock keyboard if an earlier PG build changed the TV's default IME.
-        String currentIme = taskAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
+        String currentIme = keyboardSetupAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
         if (currentIme.contains("PgRemoteImeService")) {
             String previous = getPreferences(0).getString("pg_previous_tv_ime",
                 "com.android.inputmethod.latin/.LatinIME");
-            taskAdb.shell(host, port, "su 0 ime set " + previous);
+            keyboardSetupAdb.shell(host, port, "su 0 ime set " + previous);
             getPreferences(0).edit().remove("pg_previous_tv_ime").apply();
         }
     }
@@ -890,11 +909,15 @@ public class MainActivity extends Activity {
             return;
         }
         if (remoteStatus != null) remoteStatus.setText("Enviando texto…");
-        keyboardIo.execute(() -> {
+        keyboardSetupIo.execute(() -> {
             try {
                 String encoded = android.util.Base64.encodeToString(
                     value.getBytes("UTF-8"), android.util.Base64.NO_WRAP);
-                String result = taskAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
+                if (!remoteTextServicePrepared) {
+                    prepareRemoteTextService(host, port);
+                    remoteTextServicePrepared = true;
+                }
+                String result = keyboardAdb.shell(host, port, "su 0 am broadcast -n " + getPackageName() +
                     "/.PgTextReceiver -a " + getPackageName() +
                     ".COMMIT_TEXT --es text_b64 " + encoded);
                 if (result == null || !result.contains("result=1"))
@@ -925,10 +948,10 @@ public class MainActivity extends Activity {
         try { port = Integer.parseInt(getPreferences(0).getString("adbPort", "3222")); }
         catch (Exception invalid) { return; }
         if (host == null || host.isEmpty() || port < 1) return;
-        keyboardIo.execute(() -> {
+        keyboardSetupIo.execute(() -> {
             try {
-                String current = taskAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
-                if (current.contains("PgRemoteImeService")) taskAdb.shell(host, port, "su 0 ime set " + previous);
+                String current = keyboardSetupAdb.shell(host, port, "su 0 settings get secure default_input_method").trim();
+                if (current.contains("PgRemoteImeService")) keyboardSetupAdb.shell(host, port, "su 0 ime set " + previous);
                 getPreferences(0).edit().remove("pg_previous_tv_ime").apply();
             } catch (Exception ignored) { }
         });
@@ -1371,9 +1394,12 @@ public class MainActivity extends Activity {
         if (adb != null) adb.close();
         if (previewAdb != null) previewAdb.close();
         if (taskAdb != null) taskAdb.close();
+        if (keyboardSetupAdb != null) keyboardSetupAdb.close();
+        if (keyboardAdb != null) keyboardAdb.close();
         io.shutdownNow();
         previewIo.shutdownNow();
         volumeIo.shutdownNow();
+        keyboardSetupIo.shutdownNow();
         keyboardIo.shutdownNow();
         keyIo.shutdownNow();
     }
