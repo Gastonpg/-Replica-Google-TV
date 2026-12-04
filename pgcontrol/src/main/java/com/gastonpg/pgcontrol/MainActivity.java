@@ -796,7 +796,7 @@ public class MainActivity extends Activity {
         if (host == null || port < 1 || value == null || value.isEmpty()) return;
         remoteImePendingText.append(value);
         main.removeCallbacks(remoteImeFlush);
-        main.postDelayed(remoteImeFlush, 220);
+        main.postDelayed(remoteImeFlush, 45);
     }
 
     private void flushRemoteImeText() {
@@ -836,8 +836,7 @@ public class MainActivity extends Activity {
         if (host == null || port < 1) return;
         keyboardIo.execute(() -> {
             try {
-                taskAdb.keyEvents(host, port, 123, 67, Math.min(oldLength, 120));
-                if (value != null && !value.isEmpty()) taskAdb.inputText(host, port, value);
+                taskAdb.replaceRemoteText(host, port, Math.min(oldLength, 120), value);
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (remoteStatus != null) remoteStatus.setText("No se pudo actualizar el texto: " + shortError(e));
