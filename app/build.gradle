@@ -17,12 +17,12 @@ android {
         versionName '0.2.0'
     }
 
-    // Separate package for testing: it cannot overwrite the stable PG launcher.
+    // Separate package for Liquid Glass testing; never overwrite the installed PG launcher.
     buildTypes {
         leanbackTest {
             initWith debug
-            applicationIdSuffix '.bannereditor'
-            versionNameSuffix '-banner-editor'
+            applicationIdSuffix '.liquidglass'
+            versionNameSuffix '-liquidglass'
             debuggable true
             matchingFallbacks = ['debug']
         }
