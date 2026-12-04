@@ -666,41 +666,49 @@ public class MainActivity extends Activity {
             p.setTextSize(size);
             c.drawText(s, cx - p.measureText(s) / 2f, baseline, p);
         }
+        // Draw the actual cinematic artwork through a rounded clip. The source bitmap is
+        // downsampled in refreshBlurredHero(), so this remains compatible with Android 9/Mali-450.
+        private void drawGlassBackdrop(float l, float t, float r, float b, float radius) {
+            if (blurredHeroBackdrop == null || blurredHeroBackdrop.isRecycled()) return;
+            c.save();
+            Path clip = new Path();
+            clip.addRoundRect(l, t, r, b, radius, radius, Path.Direction.CW);
+            c.clipPath(clip);
+            drawCenterCrop(blurredHeroBackdrop, new RectF(0, 0, 1920, 1080));
+            reset();
+            p.setColor(0x22FFFFFF);
+            c.drawRoundRect(l, t, r, b, radius, radius, p);
+            reset();
+            c.restore();
+        }
+
         private void glass(float l, float t, float r, float b, float radius, boolean active) {
             reset();
+            drawGlassBackdrop(l, t, r, b, radius);
+            // A neutral veil preserves legibility without tinting the sampled backdrop.
             p.setShader(new LinearGradient(l, t, l, b,
-                new int[]{active ? 0x55FFFFFF : 0x28FFFFFF, 0x18B9D8FF, 0x15111C2D},
+                new int[]{active ? 0x35FFFFFF : 0x20FFFFFF, 0x0CFFFFFF, 0x18050912},
                 null, Shader.TileMode.CLAMP));
             c.drawRoundRect(l, t, r, b, radius, radius, p);
             p.setShader(null);
 
-            // Diffuse halo first, then the fine white/blue glass outline.
             if (active) {
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(8f);
-                p.setColor(0xAA8CCBFF);
-                p.setShadowLayer(16f, 0f, 0f, 0xDD8BCBFF);
+                p.setStrokeWidth(4f);
+                p.setColor(0x66FFFFFF);
                 c.drawRoundRect(l, t, r, b, radius, radius, p);
-                p.clearShadowLayer();
-                p.setStrokeWidth(3f);
-                p.setColor(0xFFFFFFFF);
-                c.drawRoundRect(l, t, r, b, radius, radius, p);
-                p.setStrokeWidth(1f);
-                p.setColor(0xFFB8E2FF);
-                c.drawRoundRect(l + 2, t + 2, r - 2, b - 2, Math.max(2, radius - 2), Math.max(2, radius - 2), p);
-                // A restrained top-edge highlight adds a polished glass reflection at negligible cost.
-                p.setStrokeWidth(1.5f);
-                p.setColor(0xBFFFFFFF);
-                c.drawLine(l + radius, t + 2, r - radius, t + 2, p);
+                p.setStrokeWidth(1.2f);
+                p.setColor(0xCCFFFFFF);
+                c.drawRoundRect(l + 1, t + 1, r - 1, b - 1, Math.max(2, radius - 1), Math.max(2, radius - 1), p);
             } else {
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(1.2f);
-                p.setColor(0x55DDEBFF);
+                p.setStrokeWidth(1f);
+                p.setColor(0x66FFFFFF);
                 c.drawRoundRect(l, t, r, b, radius, radius, p);
             }
             reset();
             p.setShader(new LinearGradient(l, t, l, t + Math.max(8, radius),
-                new int[]{0x26FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+                new int[]{0x24FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
             c.drawRoundRect(l + 2, t + 2, r - 2, Math.min(b - 2, t + radius), radius, radius, p);
             reset();
         }
