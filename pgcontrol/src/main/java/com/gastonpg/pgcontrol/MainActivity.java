@@ -743,18 +743,36 @@ public class MainActivity extends Activity {
     private boolean isRemoteTextEditorActive(String dump) {
         if (dump == null || dump.trim().isEmpty()) return false;
         String lower = dump.toLowerCase(java.util.Locale.ROOT);
+
+        // No dependemos del nombre de clase: algunos TV Box ofuscan EditText
+        // (por ejemplo androidx.appcompat.widget.m) pero conservan el ID y
+        // los atributos reales del campo en InputMethodManager.
         Matcher served = Pattern.compile("mservedview\\s*=\\s*([^\\r\\n]+)").matcher(lower);
-        if (served.find()) {
-            String view = served.group(1).trim();
-            if (view.equals("null") || view.equals("none")) return false;
-            if (view.contains("edittext") || view.contains("textinput") ||
-                view.contains("autocompletetextview") || view.contains("searchview")) return true;
+        if (!served.find()) return false;
+        String view = served.group(1).trim();
+        if (view.equals("null") || view.equals("none")) return false;
+
+        Matcher connection = Pattern.compile(
+            "mservedinputconnection(?:wrapper)?\\s*=\\s*([^\\r\\n]+)"
+        ).matcher(lower);
+        if (!connection.find()) return false;
+        String connectionState = connection.group(1);
+        if (connectionState.contains("connection=null") ||
+            connectionState.equals("null") || connectionState.equals("none")) return false;
+
+        int attributesStart = lower.indexOf("mcurrenttextboxattribute:");
+        if (attributesStart < 0) return false;
+        int attributesEnd = lower.indexOf("mcompletions", attributesStart);
+        String attributes = attributesEnd > attributesStart
+            ? lower.substring(attributesStart, attributesEnd)
+            : lower.substring(attributesStart);
+        Matcher inputType = Pattern.compile("inputtype\\s*=\\s*0x([0-9a-f]+)").matcher(attributes);
+        if (!inputType.find()) return false;
+        try {
+            return Long.parseLong(inputType.group(1), 16) != 0L;
+        } catch (NumberFormatException ignored) {
+            return false;
         }
-        boolean editable = lower.contains("edittext") || lower.contains("textinput") ||
-            lower.contains("autocompletetextview") || lower.contains("searchview");
-        boolean connection = (lower.contains("mservedinputconnection") ||
-            lower.contains("inputconnection")) && !lower.contains("=null");
-        return editable && connection;
     }
 
     private void showNativeRemoteKeyboard() {
@@ -885,7 +903,10 @@ public class MainActivity extends Activity {
             int[] end = mapToScreen(event.getX(), event.getY());
             final int duration = Math.max(120, Math.min(900, (int)(event.getEventTime()-event.getDownTime())));
             if (Math.max(Math.abs(dx), Math.abs(dy)) < dp(12)) {
-                sendAdb((h,p) -> adb.tap(h,p,end[0],end[1]));
+                sendAdb((h,p) -> {
+                    adb.tap(h,p,end[0],end[1]);
+                    main.postDelayed(this::probeRemoteTextField, 180);
+                });
             } else {
                 sendAdb((h,p) -> adb.swipe(h,p,start[0],start[1],end[0],end[1],duration));
             }
