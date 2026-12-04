@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:theme="@android:style/Theme.Material.NoActionBar"
-        android:label="PG Control 2.1" android:usesCleartextTraffic="true"
+        android:label="PG Control 2.3" android:usesCleartextTraffic="true"
         android:allowBackup="false">
         <activity android:name="com.gastonpg.pgcontrol.MainActivity" android:screenOrientation="portrait" android:exported="true">
             <intent-filter>
