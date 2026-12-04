@@ -569,6 +569,27 @@ public class MainActivity extends Activity {
         setContentView(root);
         startNativeMouse();
         loadVolume();
+        // Preinstala y activa el servicio del TV al entrar al control remoto,
+        // nunca al tocar el campo: así el cuadro blanco aparece sin espera.
+        final String textHost = hostFromAddress();
+        final int textPort = readAdbPort();
+        if (textHost != null && textPort > 0) {
+            keyboardIo.execute(() -> {
+                try {
+                    prepareRemoteTextService(textHost, textPort);
+                    remoteTextServicePrepared = true;
+                    runOnUiThread(() -> {
+                        if (remoteVisible && remoteStatus != null)
+                            remoteStatus.setText("Control directo · entrada de texto rápida lista");
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        if (remoteVisible && remoteStatus != null)
+                            remoteStatus.setText("Entrada de texto: " + shortError(e));
+                    });
+                }
+            });
+        }
     }
 
     private final AtomicBoolean mouseMoveRunning = new AtomicBoolean(false);
