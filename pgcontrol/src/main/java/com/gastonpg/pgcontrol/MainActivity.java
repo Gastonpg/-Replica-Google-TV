@@ -715,18 +715,31 @@ public class MainActivity extends Activity {
     }
 
     private boolean isRemoteTextEditorActive(String dump) {
-        if (dump == null || dump.isEmpty()) return false;
+        if (dump == null || dump.trim().isEmpty()) return false;
         String lower = dump.toLowerCase(java.util.Locale.ROOT);
+
+        // A served editable view is the strongest signal. Different Android
+        // releases expose its InputConnection and IME visibility under
+        // different field names, so do not require one vendor-specific flag.
         Matcher served = Pattern.compile("mservedview\\s*=\\s*([^\\r\\n]+)").matcher(lower);
-        if (!served.find()) return false;
-        String view = served.group(1);
-        boolean editable = view.contains("edittext") || view.contains("textinput") ||
-            view.contains("autocompletetextview") || view.contains("searchview");
-        boolean inputConnection = lower.contains("mservedinputconnection") &&
-            !lower.contains("mservedinputconnection=null");
-        boolean imeRequested = lower.contains("mshowrequested=true") ||
-            lower.contains("minputshown=true") || lower.contains("mshowing=true");
-        return editable && (inputConnection || imeRequested);
+        if (served.find()) {
+            String view = served.group(1).trim();
+            if (view.equals("null") || view.equals("none")) return false;
+            if (view.contains("edittext") || view.contains("textinput") ||
+                view.contains("autocompletetextview") || view.contains("searchview")) return true;
+        }
+
+        // Fallback for vendor dumps where mServedView is omitted or printed
+        // on another line: require an editable class plus evidence of an
+        // active input connection / focused IME window.
+        boolean editable = lower.contains("edittext") || lower.contains("textinput") ||
+            lower.contains("autocompletetextview") || lower.contains("searchview");
+        boolean inputConnection = (lower.contains("mservedinputconnection") ||
+            lower.contains("inputconnection")) && !lower.contains("=null");
+        boolean imeActive = lower.contains("mshowrequested=true") ||
+            lower.contains("minputshown=true") || lower.contains("mshowing=true") ||
+            lower.contains("mcurfocusedwindow") || lower.contains("mfocusedwindow");
+        return editable && (inputConnection || imeActive);
     }
 
     private void showRemoteKeyboard() {
