@@ -1544,9 +1544,21 @@ public class MainActivity extends Activity {
         // Cached low-resolution backdrop blur for Android 9 TV boxes. Slightly higher
         // sampling detail and a wider kernel make the image softer without a per-frame cost.
         private Bitmap makeGlassBlur(Bitmap source) {
-            int w = Math.max(1, source.getWidth() / 20);
-            int h = Math.max(1, source.getHeight() / 20);
-            Bitmap tiny = Bitmap.createScaledBitmap(source, w, h, true);
+            // Match the 16:9 hero crop used by the launcher before reducing resolution.
+            int cropW = source.getWidth();
+            int cropH = source.getHeight();
+            float ratio = (float) cropW / cropH;
+            if (ratio > (16f / 9f)) cropW = Math.max(1, Math.round(cropH * (16f / 9f)));
+            else cropH = Math.max(1, Math.round(cropW / (16f / 9f)));
+            int cropX = (source.getWidth() - cropW) / 2;
+            int cropY = (source.getHeight() - cropH) / 2;
+            Bitmap cropped = (cropX == 0 && cropY == 0
+                && cropW == source.getWidth() && cropH == source.getHeight())
+                ? source : Bitmap.createBitmap(source, cropX, cropY, cropW, cropH);
+            int w = Math.max(1, cropW / 20);
+            int h = Math.max(1, cropH / 20);
+            Bitmap tiny = Bitmap.createScaledBitmap(cropped, w, h, true);
+            if (cropped != source && !cropped.isRecycled()) cropped.recycle();
             int[] input = new int[w * h];
             int[] horizontal = new int[w * h];
             int[] output = new int[w * h];
