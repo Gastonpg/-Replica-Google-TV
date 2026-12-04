@@ -796,7 +796,7 @@ public class MainActivity extends Activity {
         if (host == null || port < 1 || value == null || value.isEmpty()) return;
         remoteImePendingText.append(value);
         main.removeCallbacks(remoteImeFlush);
-        main.postDelayed(remoteImeFlush, 100);
+        main.postDelayed(remoteImeFlush, 220);
     }
 
     private void flushRemoteImeText() {
@@ -821,7 +821,7 @@ public class MainActivity extends Activity {
         final int port = readAdbPort();
         if (host == null || port < 1) return;
         keyboardIo.execute(() -> {
-            try { for (int i = 0; i < Math.min(count, 80); i++) taskAdb.key(host, port, 67); }
+            try { taskAdb.keyEvents(host, port, 67, Math.min(count, 80)); }
             catch (Exception e) {
                 runOnUiThread(() -> {
                     if (remoteStatus != null) remoteStatus.setText("No se pudo borrar: " + shortError(e));
@@ -836,8 +836,7 @@ public class MainActivity extends Activity {
         if (host == null || port < 1) return;
         keyboardIo.execute(() -> {
             try {
-                taskAdb.key(host, port, 123);
-                for (int i = 0; i < Math.min(oldLength, 120); i++) taskAdb.key(host, port, 67);
+                taskAdb.keyEvents(host, port, 123, 67, Math.min(oldLength, 120));
                 if (value != null && !value.isEmpty()) taskAdb.inputText(host, port, value);
             } catch (Exception e) {
                 runOnUiThread(() -> {
