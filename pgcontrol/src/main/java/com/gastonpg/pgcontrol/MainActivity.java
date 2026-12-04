@@ -624,7 +624,7 @@ public class MainActivity extends Activity {
                 keyboardDialogOpen.set(false);
                 remoteImeLast = "";
             }
-            return view.onApplyWindowInsets(insets);
+            return insets;
         });
         root.requestApplyInsets();
         warmRemoteKeyboardChannel();
