@@ -791,18 +791,25 @@ public class MainActivity extends Activity {
         final String pkg = getPackageName();
         final String service = pkg + "/.PgTextAccessibilityService";
         String version = taskAdb.shell(host, port, "su 0 dumpsys package " + pkg + " | grep -m1 versionCode");
-        if (version == null || !version.contains("versionCode=2")) {
+        if (version == null || !version.contains("versionCode=3")) {
             java.io.FileInputStream in = new java.io.FileInputStream(getPackageCodePath());
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192]; int n;
             while ((n = in.read(buffer)) > 0) bytes.write(buffer, 0, n);
             in.close();
             String encoded = android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
-            String install = taskAdb.shell(host, port,
+            taskAdb.shell(host, port,
                 "su 0 sh -c 'echo " + encoded +
-                " | base64 -d > /data/local/tmp/pgcontrol-text.apk && chmod 644 /data/local/tmp/pgcontrol-text.apk && pm install -r /data/local/tmp/pgcontrol-text.apk'");
+                " | base64 -d > /data/local/tmp/pgcontrol-text.apk && chmod 644 /data/local/tmp/pgcontrol-text.apk'");
+            String install = taskAdb.shell(host, port, "su 0 pm install -r /data/local/tmp/pgcontrol-text.apk");
+            // GitHub runners can generate a fresh debug certificate per build. If Android
+            // rejects the update signature, replace only the TV-side companion package.
+            if (install == null || !install.contains("Success")) {
+                taskAdb.shell(host, port, "su 0 pm uninstall " + pkg);
+                install = taskAdb.shell(host, port, "su 0 pm install /data/local/tmp/pgcontrol-text.apk");
+            }
             if (install == null || !install.contains("Success"))
-                throw new Exception("No se pudo actualizar el compañero del TV: " + install);
+                throw new Exception("No se pudo instalar el compañero del TV: " + install);
             taskAdb.shell(host, port, "su 0 rm -f /data/local/tmp/pgcontrol-text.apk");
         }
         String enabled = taskAdb.shell(host, port, "su 0 settings get secure enabled_accessibility_services").trim();
