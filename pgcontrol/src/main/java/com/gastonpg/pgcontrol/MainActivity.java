@@ -538,6 +538,17 @@ public class MainActivity extends Activity {
         // El texto se compone localmente en el POCO. Solo se transmite al confirmar
         // con el tilde del teclado, en un único comando ADB (sin enviar letra por letra).
         remoteImeLast = "";
+        // Conserva el seguimiento local del editor nativo. No transmite nada al TV
+        // mientras se escribe: el envío sigue ocurriendo únicamente al confirmar.
+        remoteImeInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                remoteImeLast = s == null ? "" : s.toString();
+            }
+            public void afterTextChanged(android.text.Editable s) { }
+        });
+        remoteImeInput.setFocusable(true);
+        remoteImeInput.setFocusableInTouchMode(true);
         remoteImeInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO ||
                 actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_SEARCH) {
