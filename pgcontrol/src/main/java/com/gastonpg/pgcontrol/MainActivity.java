@@ -67,7 +67,8 @@ public class MainActivity extends Activity {
     private final ExecutorService keyboardIo = Executors.newSingleThreadExecutor();
     private final AtomicBoolean keyboardProbePending = new AtomicBoolean(false);
     private final AtomicBoolean keyboardDialogOpen = new AtomicBoolean(false);
-    private AlertDialog remoteKeyboardDialog;
+    private EditText remoteImeInput;
+    private String remoteImeLast = "";
 
     interface Done { void accept(JSONObject response); }
     interface AdbWork { void run(String host, int port) throws Exception; }
@@ -523,12 +524,43 @@ public class MainActivity extends Activity {
         Button tasks = smallButton("Multitarea", BLUE);
         tasks.setOnClickListener(v -> showTasksDialog());
         modeRow.addView(tasks, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        Button keyboard = smallButton("Teclado", PANEL2);
-        keyboard.setOnClickListener(v -> showRemoteKeyboard());
-        LinearLayout.LayoutParams keyboardLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        keyboardLp.leftMargin = dp(8);
-        modeRow.addView(keyboard, keyboardLp);
         root.addView(modeRow);
+        // Campo puente invisible para invocar el IME nativo del teléfono.
+        remoteImeInput = new EditText(this);
+        remoteImeInput.setSingleLine(true);
+        remoteImeInput.setTextColor(Color.TRANSPARENT);
+        remoteImeInput.setBackgroundColor(Color.TRANSPARENT);
+        remoteImeInput.setAlpha(0.01f);
+        remoteImeInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
+            android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        remoteImeInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        root.addView(remoteImeInput, new LinearLayout.LayoutParams(1, 1));
+        remoteImeLast = "";
+        remoteImeInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String now = s == null ? "" : s.toString();
+                if (now.startsWith(remoteImeLast)) {
+                    String added = now.substring(remoteImeLast.length());
+                    if (!added.isEmpty()) queueRemoteImeText(added);
+                } else if (remoteImeLast.startsWith(now)) {
+                    int removed = remoteImeLast.length() - now.length();
+                    if (removed > 0) queueRemoteImeDelete(removed);
+                } else {
+                    queueRemoteImeReplace(now);
+                }
+                remoteImeLast = now;
+            }
+            public void afterTextChanged(android.text.Editable s) { }
+        });
+        remoteImeInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_SEARCH) {
+                sendRemoteImeEnter();
+                return true;
+            }
+            return false;
+        });
 
         LinearLayout nav = new LinearLayout(this);
         nav.setGravity(Gravity.CENTER);
@@ -683,10 +715,7 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /**
-     * After a remote pointer click, inspect Android's active input method state.
-     * This detects an editable field without accessibility services or changes to the TV launcher.
-     */
+    /** Detecta el editor que recibió el clic remoto y abre el teclado nativo del celular. */
     private void probeRemoteTextField() {
         if (!remoteVisible || !keyboardProbePending.compareAndSet(false, true)) return;
         final String host = hostFromAddress();
@@ -697,17 +726,12 @@ public class MainActivity extends Activity {
         }
         keyboardIo.execute(() -> {
             try {
-                String state = "";
-                for (int attempt = 0; attempt < 5 && remoteVisible; attempt++) {
-                    state = taskAdb.shell(host, port, "su 0 dumpsys input_method");
-                    if (isRemoteTextEditorActive(state)) break;
-                    Thread.sleep(220);
-                }
+                String state = taskAdb.shell(host, port, "su 0 dumpsys input_method");
                 if (remoteVisible && isRemoteTextEditorActive(state)) {
-                    runOnUiThread(this::showRemoteKeyboard);
+                    runOnUiThread(this::showNativeRemoteKeyboard);
                 }
             } catch (Exception ignored) {
-                // Detection is best-effort; the explicit Teclado button remains available as fallback.
+                // Algunos firmwares no publican el editor activo en dumpsys.
             } finally {
                 keyboardProbePending.set(false);
             }
@@ -717,10 +741,6 @@ public class MainActivity extends Activity {
     private boolean isRemoteTextEditorActive(String dump) {
         if (dump == null || dump.trim().isEmpty()) return false;
         String lower = dump.toLowerCase(java.util.Locale.ROOT);
-
-        // A served editable view is the strongest signal. Different Android
-        // releases expose its InputConnection and IME visibility under
-        // different field names, so do not require one vendor-specific flag.
         Matcher served = Pattern.compile("mservedview\\s*=\\s*([^\\r\\n]+)").matcher(lower);
         if (served.find()) {
             String view = served.group(1).trim();
@@ -728,86 +748,90 @@ public class MainActivity extends Activity {
             if (view.contains("edittext") || view.contains("textinput") ||
                 view.contains("autocompletetextview") || view.contains("searchview")) return true;
         }
-
-        // Fallback for vendor dumps where mServedView is omitted or printed
-        // on another line: require an editable class plus evidence of an
-        // active input connection / focused IME window.
         boolean editable = lower.contains("edittext") || lower.contains("textinput") ||
             lower.contains("autocompletetextview") || lower.contains("searchview");
-        boolean inputConnection = (lower.contains("mservedinputconnection") ||
+        boolean connection = (lower.contains("mservedinputconnection") ||
             lower.contains("inputconnection")) && !lower.contains("=null");
-        boolean imeActive = lower.contains("mshowrequested=true") ||
-            lower.contains("minputshown=true") || lower.contains("mshowing=true") ||
-            lower.contains("mcurfocusedwindow") || lower.contains("mfocusedwindow");
-        return editable && (inputConnection || imeActive);
+        return editable && connection;
     }
 
-    private void showRemoteKeyboard() {
-        if (!remoteVisible || isFinishing() || !keyboardDialogOpen.compareAndSet(false, true)) return;
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setTextColor(Color.WHITE);
-        input.setHintTextColor(MUTED);
-        input.setHint("Escribí en el TV Box…");
-        input.setTextSize(17);
-        input.setPadding(dp(14), dp(12), dp(14), dp(12));
-        input.setBackgroundTintList(android.content.res.ColorStateList.valueOf(BLUE));
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
-            android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Escribir en el TV Box")
-            .setView(input)
-            .setPositiveButton("Enviar", null)
-            .setNegativeButton("Cancelar", null)
-            .create();
-        remoteKeyboardDialog = dialog;
-        dialog.setOnShowListener(ignored -> {
-            dialog.getWindow().setSoftInputMode(
-                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-            input.requestFocus();
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> sendRemoteText(input));
+    private void showNativeRemoteKeyboard() {
+        if (!remoteVisible || isFinishing() || remoteImeInput == null ||
+            !keyboardDialogOpen.compareAndSet(false, true)) return;
+        remoteImeLast = "";
+        remoteImeInput.setText("");
+        remoteImeInput.requestFocus();
+        remoteImeInput.post(() -> {
+            android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(remoteImeInput,
+                android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            if (remoteStatus != null) remoteStatus.setText("Teclado del celular conectado al campo del TV Box.");
         });
-        dialog.setOnDismissListener(ignored -> {
-            keyboardDialogOpen.set(false);
-            if (remoteKeyboardDialog == dialog) remoteKeyboardDialog = null;
-        });
-        input.setOnEditorActionListener((view, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE ||
-                actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH) {
-                sendRemoteText(input);
-                return true;
-            }
-            return false;
-        });
-        dialog.show();
     }
 
-    private void sendRemoteText(EditText input) {
-        final String value = input.getText().toString();
+    private void queueRemoteImeText(String value) {
         final String host = hostFromAddress();
         final int port = readAdbPort();
-        if (value.isEmpty()) {
-            if (remoteKeyboardDialog != null) remoteKeyboardDialog.dismiss();
-            return;
-        }
-        if (host == null || port < 1) return;
-        if (remoteStatus != null) remoteStatus.setText("Enviando texto al TV Box…");
+        if (host == null || port < 1 || value == null || value.isEmpty()) return;
         keyboardIo.execute(() -> {
-            try {
-                taskAdb.inputText(host, port, value);
-                taskAdb.key(host, port, 66);
+            try { taskAdb.inputText(host, port, value); }
+            catch (Exception e) {
                 runOnUiThread(() -> {
-                    if (remoteStatus != null) remoteStatus.setText("Texto enviado al TV Box.");
-                    if (remoteKeyboardDialog != null) remoteKeyboardDialog.dismiss();
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (remoteStatus != null) remoteStatus.setText("No se pudo enviar el texto: " + shortError(e));
+                    if (remoteStatus != null) remoteStatus.setText("No se pudo escribir: " + shortError(e));
                 });
             }
         });
+    }
+
+    private void queueRemoteImeDelete(int count) {
+        final String host = hostFromAddress();
+        final int port = readAdbPort();
+        if (host == null || port < 1) return;
+        keyboardIo.execute(() -> {
+            try { for (int i = 0; i < Math.min(count, 80); i++) taskAdb.key(host, port, 67); }
+            catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (remoteStatus != null) remoteStatus.setText("No se pudo borrar: " + shortError(e));
+                });
+            }
+        });
+    }
+
+    private void queueRemoteImeReplace(String value) {
+        final String host = hostFromAddress();
+        final int port = readAdbPort();
+        if (host == null || port < 1) return;
+        keyboardIo.execute(() -> {
+            try {
+                taskAdb.key(host, port, 123);
+                if (value != null && !value.isEmpty()) taskAdb.inputText(host, port, value);
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (remoteStatus != null) remoteStatus.setText("No se pudo actualizar el texto: " + shortError(e));
+                });
+            }
+        });
+    }
+
+    private void sendRemoteImeEnter() {
+        final String host = hostFromAddress();
+        final int port = readAdbPort();
+        if (host == null || port < 1) return;
+        keyboardIo.execute(() -> {
+            try { taskAdb.key(host, port, 66); }
+            catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (remoteStatus != null) remoteStatus.setText("No se pudo confirmar: " + shortError(e));
+                });
+            }
+        });
+        android.view.inputmethod.InputMethodManager imm =
+            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null && remoteImeInput != null) imm.hideSoftInputFromWindow(remoteImeInput.getWindowToken(), 0);
+        keyboardDialogOpen.set(false);
+        remoteImeLast = "";
+        if (remoteImeInput != null) remoteImeInput.setText("");
     }
 
     private void sendMouseClick() {
@@ -818,7 +842,7 @@ public class MainActivity extends Activity {
         mouseIo.execute(() -> {
             try {
                 adb.nativeMouseClick();
-                main.postDelayed(() -> probeRemoteTextField(), 350);
+                main.postDelayed(() -> probeRemoteTextField(), 120);
             }
             catch (Exception e) {
                 nativeMouseReady = false;
@@ -1248,7 +1272,6 @@ public class MainActivity extends Activity {
         previewIo.shutdownNow();
         volumeIo.shutdownNow();
         keyboardIo.shutdownNow();
-        if (remoteKeyboardDialog != null) remoteKeyboardDialog.dismiss();
         keyIo.shutdownNow();
     }
 }
