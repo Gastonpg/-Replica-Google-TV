@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
     private EditText remoteImeInput;
     private String remoteImeLast = "";
     private final StringBuilder remoteImePendingText = new StringBuilder();
+    // One short coalescing window; do not restart the timer on every keystroke.
+    private boolean remoteImeFlushScheduled = false;
     private final Runnable remoteImeFlush = this::flushRemoteImeText;
 
     interface Done { void accept(JSONObject response); }
@@ -813,11 +815,16 @@ public class MainActivity extends Activity {
         final int port = readAdbPort();
         if (host == null || port < 1 || value == null || value.isEmpty()) return;
         remoteImePendingText.append(value);
-        main.removeCallbacks(remoteImeFlush);
-        main.postDelayed(remoteImeFlush, 20);
+        // Schedule once from the first character. Later keystrokes join this batch
+        // instead of postponing delivery until the user stops typing.
+        if (!remoteImeFlushScheduled) {
+            remoteImeFlushScheduled = true;
+            main.postDelayed(remoteImeFlush, 6);
+        }
     }
 
     private void flushRemoteImeText() {
+        remoteImeFlushScheduled = false;
         if (remoteImePendingText.length() == 0) return;
         final String value = remoteImePendingText.toString();
         remoteImePendingText.setLength(0);
