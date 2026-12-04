@@ -501,6 +501,10 @@ public class MainActivity extends Activity {
         private Bitmap logoBitmap;
         private Bitmap heroBackdrop;
         private Bitmap blurredHeroBackdrop;
+        // Reused hardware-Canvas mesh for low-cost lens refraction on API 28 / Mali-450.
+        private static final int GLASS_MESH_W = 32;
+        private static final int GLASS_MESH_H = 18;
+        private final float[] glassMeshVertices = new float[(GLASS_MESH_W + 1) * (GLASS_MESH_H + 1) * 2];
         // Blur work stays off the UI thread so hero changes never freeze D-pad navigation.
         private final java.util.concurrent.ExecutorService glassBlurExecutor =
             java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -728,24 +732,41 @@ public class MainActivity extends Activity {
             c.clipPath(clip);
             drawCenterCrop(blurredHeroBackdrop, new RectF(0, 0, 1920, 1080));
 
-            // Simulated lens displacement along the perimeter. This is the API-28
-            // software equivalent of BitChord's backdrop lens pass.
-            c.save();
-            Path band = new Path();
-            band.addRoundRect(l, t, r, b, radius, radius, Path.Direction.CW);
-            Path inner = new Path();
-            float inset = Math.max(5f, Math.min(11f, radius * 0.22f));
-            inner.addRoundRect(l + inset, t + inset, r - inset, b - inset,
-                Math.max(1f, radius - inset), Math.max(1f, radius - inset), Path.Direction.CW);
-            band.op(inner, Path.Op.DIFFERENCE);
-            c.clipPath(band);
-            drawCenterCrop(blurredHeroBackdrop, new RectF(-7f, -4f, 1927f, 1084f));
-            reset();
-            p.setColor(0x16FFFFFF);
-            c.drawRoundRect(l, t, r, b, radius, radius, p);
-            reset();
+            // Lens-like backdrop warp. drawBitmapMesh is hardware-accelerated from
+            // API 18, so this runs on the box's API 28 without a costly GL renderer.
+            drawRefractedBackdrop(l, t, r, b);
             c.restore();
-            c.restore();
+        }
+
+        private void drawRefractedBackdrop(float l, float t, float r, float b) {
+            if (blurredHeroBackdrop == null || blurredHeroBackdrop.isRecycled()) return;
+            final float cx = (l + r) * 0.5f;
+            final float cy = (t + b) * 0.5f;
+            final float rx = Math.max(1f, (r - l) * 0.5f + 34f);
+            final float ry = Math.max(1f, (b - t) * 0.5f + 34f);
+            int index = 0;
+            for (int gy = 0; gy <= GLASS_MESH_H; gy++) {
+                float y = 1080f * gy / GLASS_MESH_H;
+                for (int gx = 0; gx <= GLASS_MESH_W; gx++) {
+                    float x = 1920f * gx / GLASS_MESH_W;
+                    float nx = (x - cx) / rx;
+                    float ny = (y - cy) / ry;
+                    float d2 = nx * nx + ny * ny;
+                    float strength = d2 < 1f ? (1f - d2) * (1f - d2) * 8f : 0f;
+                    float length = (float) Math.sqrt(Math.max(0f, d2));
+                    if (length > 0.0001f) {
+                        x += (nx / length) * strength;
+                        y += (ny / length) * strength;
+                    }
+                    glassMeshVertices[index++] = x;
+                    glassMeshVertices[index++] = y;
+                }
+            }
+            reset();
+            p.setFilterBitmap(true);
+            p.setDither(true);
+            c.drawBitmapMesh(blurredHeroBackdrop, GLASS_MESH_W, GLASS_MESH_H,
+                glassMeshVertices, 0, null, 0, p);
         }
 
         private void glass(float l, float t, float r, float b, float radius, boolean active) {
