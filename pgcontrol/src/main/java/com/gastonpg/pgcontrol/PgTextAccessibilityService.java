@@ -50,6 +50,7 @@ public final class PgTextAccessibilityService extends AccessibilityService {
                     try {
                         BufferedReader input = new BufferedReader(new InputStreamReader(accepted.getInputStream(), "UTF-8"));
                         output = new BufferedWriter(new OutputStreamWriter(accepted.getOutputStream(), "UTF-8"));
+                        if (hasFocusedEditable()) writeLine("FOCUS");
                         String line;
                         while (running && (line = input.readLine()) != null) {
                             if (line.startsWith("TEXT\t")) {
@@ -79,6 +80,16 @@ public final class PgTextAccessibilityService extends AccessibilityService {
         }, "PG-WiFi-Keyboard");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    private boolean hasFocusedEditable() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        boolean editable = focused != null && focused.isEditable();
+        if (focused != null) focused.recycle();
+        root.recycle();
+        return editable;
     }
 
     private void writeLine(String line) {
