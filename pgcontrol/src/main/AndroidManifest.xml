@@ -9,5 +9,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".PgRemoteImeService"
+            android:label="PG Remote Text"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/pg_remote_ime" />
+        </service>
+        <receiver android:name=".PgRemoteImeReceiver" android:exported="true">
+            <intent-filter><action android:name="com.gastonpg.pgcontrol.dev.COMMIT_TEXT" /></intent-filter>
+        </receiver>
     </application>
 </manifest>
