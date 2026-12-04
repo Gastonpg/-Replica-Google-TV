@@ -219,6 +219,23 @@ public final class AdbBridge {
         shell(host, port, "su 0 input keyevent " + keyCode);
     }
 
+    /** Send a sequence of repeated key events in one ADB shell round trip. */
+    public synchronized void keyEvents(String host, int port, int keyCode, int count) throws Exception {
+        if (count <= 0) return;
+        StringBuilder command = new StringBuilder("su 0 input keyevent");
+        for (int i = 0; i < Math.min(count, 120); i++) command.append(' ').append(keyCode);
+        shell(host, port, command.toString());
+    }
+
+    /** Move to the end, then delete the previous text using one ADB command. */
+    public synchronized void keyEvents(String host, int port, int firstKeyCode,
+                                        int repeatedKeyCode, int repeatCount) throws Exception {
+        StringBuilder command = new StringBuilder("su 0 input keyevent ").append(firstKeyCode);
+        for (int i = 0; i < Math.min(repeatCount, 120); i++)
+            command.append(' ').append(repeatedKeyCode);
+        shell(host, port, command.toString());
+    }
+
     public synchronized String recentTasks(String host, int port) throws Exception {
         return shell(host, port, "su 0 sh -c 'dumpsys activity recents'");
     }
