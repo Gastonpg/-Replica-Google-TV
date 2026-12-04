@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     private JSONArray installedApps = new JSONArray();
     private int sizePercent = 100;
     private boolean connected = false;
-    private boolean remoteVisible = false;
+    private volatile boolean remoteVisible = false;
     private boolean touchpadMode = true;
     private ImageView screenPreview;
     private Bitmap currentScreen;
