@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
     }
 
     private void showHome() {
+        closeWifiKeyboardConnection();
         restoreRemoteImeIfNeeded();
         remoteVisible = false;
         nativeMouseReady = false;
@@ -811,6 +812,13 @@ public class MainActivity extends Activity {
                 keyboardSetupPending.set(false);
             }
         });
+    }
+
+    private void closeWifiKeyboardConnection() {
+        Socket socket = wifiKeyboardSocket;
+        wifiKeyboardSocket = null;
+        wifiKeyboardWriter = null;
+        if (socket != null) try { socket.close(); } catch (Exception ignored) { }
     }
 
     /** Conexión persistente al compañero del TV; el texto ya no viaja por ADB. */
