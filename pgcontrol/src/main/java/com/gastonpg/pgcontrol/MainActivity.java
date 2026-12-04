@@ -69,6 +69,8 @@ public class MainActivity extends Activity {
     private final AtomicBoolean keyboardDialogOpen = new AtomicBoolean(false);
     private EditText remoteImeInput;
     private String remoteImeLast = "";
+    private final StringBuilder remoteImePendingText = new StringBuilder();
+    private final Runnable remoteImeFlush = this::flushRemoteImeText;
 
     interface Done { void accept(JSONObject response); }
     interface AdbWork { void run(String host, int port) throws Exception; }
@@ -547,7 +549,7 @@ public class MainActivity extends Activity {
                     int removed = remoteImeLast.length() - now.length();
                     if (removed > 0) queueRemoteImeDelete(removed);
                 } else {
-                    queueRemoteImeReplace(now);
+                    queueRemoteImeReplace(now, remoteImeLast.length());
                 }
                 remoteImeLast = now;
             }
@@ -774,6 +776,18 @@ public class MainActivity extends Activity {
         final String host = hostFromAddress();
         final int port = readAdbPort();
         if (host == null || port < 1 || value == null || value.isEmpty()) return;
+        remoteImePendingText.append(value);
+        main.removeCallbacks(remoteImeFlush);
+        main.postDelayed(remoteImeFlush, 100);
+    }
+
+    private void flushRemoteImeText() {
+        if (remoteImePendingText.length() == 0) return;
+        final String value = remoteImePendingText.toString();
+        remoteImePendingText.setLength(0);
+        final String host = hostFromAddress();
+        final int port = readAdbPort();
+        if (host == null || port < 1) return;
         keyboardIo.execute(() -> {
             try { taskAdb.inputText(host, port, value); }
             catch (Exception e) {
@@ -798,13 +812,14 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void queueRemoteImeReplace(String value) {
+    private void queueRemoteImeReplace(String value, int oldLength) {
         final String host = hostFromAddress();
         final int port = readAdbPort();
         if (host == null || port < 1) return;
         keyboardIo.execute(() -> {
             try {
                 taskAdb.key(host, port, 123);
+                for (int i = 0; i < Math.min(oldLength, 120); i++) taskAdb.key(host, port, 67);
                 if (value != null && !value.isEmpty()) taskAdb.inputText(host, port, value);
             } catch (Exception e) {
                 runOnUiThread(() -> {
